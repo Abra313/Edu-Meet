@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import LandingPage from './LandingPage.jsx';
 import { supabase, supabaseConfigured } from './lib/supabase.js';
-import { loadSchoolContext, normalizeWorkspace, saveSchoolWorkspace, provisionSchoolMember } from './lib/schoolData.js';
+import { loadSchoolContext, normalizeWorkspace, saveSchoolWorkspace, provisionSchoolMember, resetStudentPassword } from './lib/schoolData.js';
 import { clearPendingWorkspaceSync, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
 import { getBrowserInstallPrompt } from './lib/pwa.js';
 
@@ -27,6 +27,13 @@ const CLASS_LEVELS = {
   'Junior Secondary': ['Junior Secondary 1', 'Junior Secondary 2', 'Junior Secondary 3'],
   'Senior Secondary': ['Senior Secondary 1', 'Senior Secondary 2', 'Senior Secondary 3'],
 };
+const COMMON_SUBJECTS = [
+  'Agricultural Science', 'Basic Science', 'Basic Technology', 'Biology', 'Business Studies',
+  'Chemistry', 'Civic Education', 'Computer Studies', 'Creative Arts', 'Economics',
+  'English Language', 'French', 'Geography', 'Government', 'History', 'Home Economics',
+  'Mathematics', 'Physical and Health Education', 'Physics', 'Religious Studies',
+  'Social Studies', 'Literature in English',
+];
 const EMPTY_WORKSPACE = {
   profile: { schoolName: '', name: '', email: '', phone: '', address: '', session: '2026/2027', term: 'First term', currency: 'NGN' },
   students: [], staff: [], classes: [], attendance: [], classTimetable: [], scheduledAssessments: [],
@@ -119,6 +126,7 @@ function App() {
   const [resendBusy, setResendBusy] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [modal, setModal] = useState('');
+  const [passwordResetStudent, setPasswordResetStudent] = useState(null);
   const [generatedIdCard, setGeneratedIdCard] = useState(null);
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState('');
@@ -330,8 +338,16 @@ function App() {
         const admissionNumber = String(form.get('admissionNumber') || '').trim().toUpperCase();
         if (!admissionNumber) throw new Error('Enter your admission number.');
         const { data, error } = await supabase.functions.invoke('student-sign-in', { body: { admissionNumber, password } });
-        if (error) throw new Error(error.message || 'The admission number or password is incorrect.');
+        if (error) {
+          let message = error.message || 'Student sign-in failed. Please try again.';
+          if (error.context instanceof Response) {
+            const responseBody = await error.context.clone().json().catch(() => null);
+            message = responseBody?.error || responseBody?.message || `Student sign-in failed (HTTP ${error.context.status}).`;
+          }
+          throw new Error(message);
+        }
         if (data?.error) throw new Error(data.error);
+        if (!data?.access_token || !data?.refresh_token) throw new Error('Student sign-in did not return a valid session. Please try again.');
         const { data: sessionData, error: sessionError } = await supabase.auth.setSession({
           access_token: data.access_token,
           refresh_token: data.refresh_token,
@@ -402,6 +418,16 @@ function App() {
   };
 
   const addRecord = async (kind, values) => {
+    if (kind === 'studentPassword') {
+      if (!passwordResetStudent) throw new Error('Choose a student before resetting a password.');
+      if (values.password.length < 8) throw new Error('Set a student password with at least 8 characters.');
+      await resetStudentPassword(passwordResetStudent.admissionNumber, values.password);
+      setModal('');
+      setPasswordResetStudent(null);
+      setNotice(`Password reset for ${passwordResetStudent.name}.`);
+      return;
+    }
+
     const id = createId();
     const updated = { ...workspace };
     const now = todayKey();
@@ -409,10 +435,10 @@ function App() {
     if (kind === 'student') {
       const admissionNumber = values.admissionNumber.trim().toUpperCase();
       if (!values.name.trim()) throw new Error('Student full name is required.');
-      if (!values.className.trim()) throw new Error('Assign the student to a class and arm.');
+      if (!values.className) throw new Error('Assign the student to a class and arm.');
       if (workspace.students.some((student) => student.admissionNumber === admissionNumber)) throw new Error('That admission number is already in use.');
       if (values.password.length < 8) throw new Error('Set a student password with at least 8 characters.');
-      const student = { id, name: values.name.trim(), admissionNumber, className: values.className.trim(), parentName: values.parentName.trim(), parentPhone: values.parentPhone.trim(), status: 'Active' };
+      const student = { id, name: values.name.trim(), admissionNumber, className: values.className, parentName: values.parentName.trim(), parentPhone: values.parentPhone.trim(), status: 'Active' };
       const provisioned = await provisionSchoolMember({
         role: 'student',
         name: student.name,
@@ -429,7 +455,8 @@ function App() {
       if (!values.name.trim()) throw new Error('Full name is required.');
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address.');
       if (values.password.length < 8) throw new Error('Set a temporary password with at least 8 characters.');
-      if (kind === 'teacher' && !values.classId) throw new Error('Assign the teacher to at least one class.');
+      const classIds = Array.isArray(values.classIds) ? values.classIds : [];
+      if (kind === 'teacher' && !classIds.length) throw new Error('Assign the teacher to at least one class.');
       if (kind === 'teacher' && values.teacherType === 'subject' && !values.subject?.trim()) throw new Error('Enter the subject taught by this subject teacher.');
       const studentAdmissionNumber = values.studentAdmissionNumber?.trim().toUpperCase() || '';
       if (kind === 'parent' && studentAdmissionNumber && !workspace.students.some((student) => student.admissionNumber === studentAdmissionNumber)) throw new Error('No student with this admission number was found in the school register.');
@@ -445,7 +472,7 @@ function App() {
         studentAdmissionNumber,
         role: kind,
         status: 'Active',
-        classIds: values.classId ? [values.classId] : [],
+        classIds,
         teacherType,
         subjects: teacherType === 'subject' && values.subject ? [values.subject.trim()] : [],
         subject: teacherType === 'subject' ? values.subject?.trim() || '' : '',
@@ -459,7 +486,7 @@ function App() {
         staffId: kind === 'teacher' ? staffId : undefined,
         teacherType,
         subject: staffMember.subject,
-        className: values.classId ? (workspace.classes.find((item) => item.id === values.classId)?.name || '') : '',
+        className: classIds.length ? classLabel(workspace.classes.find((item) => item.id === classIds[0]) || {}) : '',
         classIds: staffMember.classIds,
         linkedStudentAdmissionNumber: studentAdmissionNumber,
         workspaceRecord: staffMember,
@@ -541,7 +568,7 @@ function App() {
         <div className="page-scroll"><div className="page-content">
           {notice && <div className="notice-banner"><Check size={16} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
           {activePage === 'home' && <HomePage user={user} workspace={workspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} />}
-          {activePage === 'people' && <PeoplePage workspace={workspace} query={query} setQuery={setQuery} user={user} onAdd={(kind) => setModal(kind)} onMark={markAttendance} />}
+          {activePage === 'people' && <PeoplePage workspace={workspace} query={query} setQuery={setQuery} user={user} onAdd={(kind) => setModal(kind)} onResetPassword={(student) => { setPasswordResetStudent(student); setModal('studentPassword'); }} onMark={markAttendance} />}
           {activePage === 'classes' && <ClassesPage workspace={workspace} onAdd={() => setModal('class')} />}
           {activePage === 'attendance' && <AttendancePage workspace={workspace} user={user} onMark={markAttendance} />}
           {activePage === 'schedule' && <SchedulePage workspace={workspace} onAdd={(kind) => setModal(kind)} user={user} />}
@@ -552,7 +579,7 @@ function App() {
           {activePage === 'access' && user.role === 'super-admin' && <><PageHeading eyebrow="SYSTEM ADMINISTRATION" title="Account access" description="Assign school account roles and review pending access." /><AccessPanel accountsState={accountsState} setAccountsState={setAccountsState} /></>}
         </div></div>
       </main>
-      {modal && <RecordModal kind={modal} workspace={workspace} onClose={() => setModal('')} onSave={addRecord} />}
+      {modal && <RecordModal kind={modal} workspace={workspace} student={passwordResetStudent} onClose={() => { setModal(''); setPasswordResetStudent(null); }} onSave={addRecord} />}
       {generatedIdCard && <IdCardDialog card={generatedIdCard} workspace={workspace} onClose={() => setGeneratedIdCard(null)} />}
     </div>
   );
@@ -622,7 +649,7 @@ function ParentOverview({ user, workspace, onNavigate }) {
   const updates = workspace.announcements.filter((item) => ['Whole school', 'Parents', 'parent'].includes(item.audience));
   return <><div className="student-welcome"><div><span className="eyebrow">FAMILY & SCHOOL UPDATES</span><h2>Welcome, {user.name}</h2><p>{student ? `${student.name} · ${student.className || 'Class not assigned'}` : 'Your family and school updates workspace'}</p></div><span className="welcome-mark"><Users size={24} /></span></div>{student ? <div className="metric-grid compact-metrics"><MetricCard label="Linked student" value={student.name} note={student.admissionNumber} icon={GraduationCap} tone="green" /><MetricCard label="Class" value={student.className || 'Not assigned'} note="Current class" icon={BookOpen} tone="blue" /><MetricCard label="Attendance this month" value={workspace.attendance.filter((item) => item.studentId === student.id && item.date.startsWith(todayKey().slice(0, 7))).length} note="Recorded school days" icon={ClipboardCheck} tone="amber" /></div> : <div className="notice-banner"><CircleHelp size={16} />No student is linked to this parent account yet. Ask your school administrator to update the parent profile.</div>}<div className="student-grid"><Panel title="School updates" link="All updates" onClick={() => onNavigate('updates')}><div className="announcement-list">{updates.length ? updates.slice(0, 4).map((item) => <AnnouncementRow key={item.id} item={item} />) : <p className="quiet-empty">School announcements will appear here.</p>}</div></Panel><Panel title="Upcoming tests & examinations" link="View schedule" onClick={() => onNavigate('schedule')}><div className="announcement-list">{assessments.length ? assessments.slice(0, 4).map((item) => <div className="list-row" key={item.id}><span className="list-icon blue"><CalendarDays size={16} /></span><span className="list-main"><strong>{item.kind}: {item.title}</strong><small>{item.subject} · {formattedDate(item.date)}</small></span></div>) : <p className="quiet-empty">No upcoming tests or examinations are scheduled.</p>}</div></Panel></div></>;
 }
-function PeoplePage({ workspace, query, setQuery, user, onAdd, onMark }) {
+function PeoplePage({ workspace, query, setQuery, user, onAdd, onResetPassword, onMark }) {
   const [tab, setTab] = useState('students');
   const search = query.trim().toLowerCase();
   const teacherProfile = user.role === 'teacher' && workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
@@ -631,7 +658,42 @@ function PeoplePage({ workspace, query, setQuery, user, onAdd, onMark }) {
   const students = directoryStudents.filter((item) => `${item.name} ${item.admissionNumber} ${item.className}`.toLowerCase().includes(search));
   const staff = workspace.staff.filter((item) => `${item.name} ${item.email} ${item.role}`.toLowerCase().includes(search));
   const canEdit = ['admin', 'super-admin'].includes(user.role);
-  return <><PageHeading eyebrow="SCHOOL DIRECTORY" title="People" description="Manage students, teachers, and parents in your school." actions={canEdit && <PrimaryButton onClick={() => onAdd(tab === 'students' ? 'student' : tab === 'teachers' ? 'teacher' : 'parent')}>Add {tab === 'students' ? 'student' : tab === 'teachers' ? 'teacher' : 'parent'}</PrimaryButton>} /><div className="toolbar"><div className="segmented-tabs">{[['students', `Students · ${students.length}`], ['teachers', `Teachers · ${staff.filter((item) => item.role === 'teacher').length}`], ['parents', `Parents · ${staff.filter((item) => item.role === 'parent').length}`]].map(([key, label]) => <button key={key} className={tab === key ? 'selected' : ''} onClick={() => setTab(key)}>{label}</button>)}</div><label className="search-box"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search people" /></label></div><Panel title={tab === 'students' ? 'Students' : tab === 'teachers' ? 'Teachers' : 'Parents'} className="table-panel">{tab === 'students' ? students.length ? <PeopleTable headings={['Student', 'Admission number', 'Class', 'Parent / guardian', 'Status']} rows={students.map((item) => [<span className="person-cell"><i className="table-avatar avatar-green">{item.name.slice(0, 1)}</i><strong>{item.name}</strong></span>, item.admissionNumber, item.className, item.parentName || '—', <span className="status-tag status-active">{item.status || 'Active'}</span>])} /> : <EmptyState title="No students added" text="Add a student to start building your school register." action={canEdit ? 'Add a student' : ''} onClick={() => onAdd('student')} /> : staff.filter((item) => item.role === (tab === 'teachers' ? 'teacher' : 'parent')).length ? <PeopleTable headings={[tab === 'teachers' ? 'Teacher' : 'Parent / guardian', 'Email address', 'Phone', 'Status']} rows={staff.filter((item) => item.role === (tab === 'teachers' ? 'teacher' : 'parent')).map((item) => [<span className="person-cell"><i className="table-avatar avatar-blue">{item.name.slice(0, 1)}</i><strong>{item.name}</strong></span>, item.email, item.phone || '—', <span className="status-tag status-active">{item.status || 'Active'}</span>])} /> : <EmptyState title={`No ${tab} added`} text={`School ${tab} will appear here once they have been added.`} action={canEdit ? `Add a ${tab === 'teachers' ? 'teacher' : 'parent'}` : ''} onClick={() => onAdd(tab === 'teachers' ? 'teacher' : 'parent')} />}</Panel></>;
+  const canResetPassword = user.role === 'admin';
+  const filteredStaff = staff.filter((item) => item.role === (tab === 'teachers' ? 'teacher' : 'parent'));
+  const addLabel = tab === 'students' ? 'student' : tab === 'teachers' ? 'teacher' : 'parent';
+  const tabs = [
+    ['students', `Students · ${students.length}`],
+    ['teachers', `Teachers · ${staff.filter((item) => item.role === 'teacher').length}`],
+    ['parents', `Parents · ${staff.filter((item) => item.role === 'parent').length}`],
+  ];
+  return <>
+    <PageHeading eyebrow="SCHOOL DIRECTORY" title="People" description="Manage students, teachers, and parents in your school." actions={canEdit && <PrimaryButton onClick={() => onAdd(addLabel)}>Add {addLabel}</PrimaryButton>} />
+    <div className="toolbar">
+      <div className="segmented-tabs">{tabs.map(([key, label]) => <button key={key} className={tab === key ? 'selected' : ''} onClick={() => setTab(key)}>{label}</button>)}</div>
+      <label className="search-box"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search people" /></label>
+    </div>
+    <Panel title={tab === 'students' ? 'Students' : tab === 'teachers' ? 'Teachers' : 'Parents'} className="table-panel">
+      {tab === 'students'
+        ? students.length
+          ? <PeopleTable headings={['Student', 'Admission number', 'Class', 'Parent / guardian', 'Status', ...(canResetPassword ? ['Account'] : [])]} rows={students.map((item) => [
+            <span className="person-cell"><i className="table-avatar avatar-green">{item.name.slice(0, 1)}</i><strong>{item.name}</strong></span>,
+            item.admissionNumber,
+            item.className,
+            item.parentName || '—',
+            <span className="status-tag status-active">{item.status || 'Active'}</span>,
+            ...(canResetPassword ? [<button className="text-link" onClick={() => onResetPassword(item)}>Reset password</button>] : []),
+          ])} />
+          : <EmptyState title="No students added" text="Add a student to start building your school register." action={canEdit ? 'Add a student' : ''} onClick={() => onAdd('student')} />
+        : filteredStaff.length
+          ? <PeopleTable headings={[tab === 'teachers' ? 'Teacher' : 'Parent / guardian', 'Email address', 'Phone', 'Status']} rows={filteredStaff.map((item) => [
+            <span className="person-cell"><i className="table-avatar avatar-blue">{item.name.slice(0, 1)}</i><strong>{item.name}</strong></span>,
+            item.email,
+            item.phone || '—',
+            <span className="status-tag status-active">{item.status || 'Active'}</span>,
+          ])} />
+          : <EmptyState title={`No ${tab} added`} text={`School ${tab} will appear here once they have been added.`} action={canEdit ? `Add a ${tab === 'teachers' ? 'teacher' : 'parent'}` : ''} onClick={() => onAdd(tab === 'teachers' ? 'teacher' : 'parent')} />}
+    </Panel>
+  </>;
 }
 function PeopleTable({ headings, rows }) { return <div className="table-scroll"><table><thead><tr>{headings.map((item) => <th key={item}>{item}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table></div>; }
 function ClassesPage({ workspace, onAdd }) {
@@ -707,17 +769,118 @@ function SettingsPage({ workspace, onSubmit, user }) {
 function AccessPanel({ accountsState, setAccountsState }) { const { accounts, roleAssignments } = accountsState; const [savingUid, setSavingUid] = useState(''); const assign = (uid, role) => { if (!ROLES.includes(role) || uid === SUPER_ADMIN.uid) return; setSavingUid(uid); const updated = { ...roleAssignments, [uid]: role }; writeJson(KEYS.roles, updated); setAccountsState({ accounts, roleAssignments: updated }); setSavingUid(''); }; return <Panel title="Account access" className="access-panel"><p className="panel-description">Assign admin, teacher, or parent access. The code-provisioned super-admin role cannot be assigned.</p>{accounts.filter((account) => account.uid !== SUPER_ADMIN.uid).length ? <div className="access-list">{accounts.filter((account) => account.uid !== SUPER_ADMIN.uid).map((account) => <div className="access-row" key={account.uid}><span className="table-avatar avatar-blue">{account.name.slice(0, 1)}</span><span className="access-person"><strong>{account.name}</strong><small>{account.email}</small></span><span className="access-current">{readableRole(roleAssignments[account.uid] || 'parent')}</span><select aria-label={`Assign role to ${account.name}`} value={roleAssignments[account.uid] || 'parent'} disabled={savingUid === account.uid} onChange={(event) => assign(account.uid, event.target.value)}><option value="admin">Admin</option><option value="teacher">Teacher</option><option value="parent">Parent</option></select></div>)}</div> : <p className="quiet-empty">No school accounts are waiting for role assignment.</p>}</Panel>; }
 
 const FORM_CONFIG = {
-  student: { title: 'Add a student', submit: 'Add student', fields: [['name', 'Student full name', 'e.g. Ada Okafor'], ['admissionNumber', 'Admission number', 'e.g. EDU-2026-001'], ['className', 'Class and arm', 'e.g. Primary 3 A'], ['parentName', 'Parent / guardian name', 'Optional'], ['parentPhone', 'Parent phone', 'Optional'], ['password', 'Student password', 'At least 8 characters', 'password']] },
-  teacher: { title: 'Add a teacher', submit: 'Add teacher', fields: [['name', 'Teacher full name', 'Full name'], ['email', 'Teacher email address', 'name@example.com', 'email'], ['teacherType', 'Teacher category', 'Select a category', 'select', ['class', 'subject']], ['classId', 'Assigned class', 'Select a class', 'class'], ['subject', 'Subject taught', 'e.g. Mathematics'], ['phone', 'Phone number', 'Optional'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
+  studentPassword: { title: 'Reset student password', submit: 'Reset password', fields: [['password', 'New password', 'At least 8 characters', 'password']] },
+  student: { title: 'Add a student', submit: 'Add student', fields: [['name', 'Student full name', 'e.g. Ada Okafor'], ['admissionNumber', 'Admission number', 'e.g. EDU-2026-001'], ['className', 'Class and arm', 'Select a class', 'studentClass'], ['parentName', 'Parent / guardian name', 'Optional'], ['parentPhone', 'Parent phone', 'Optional'], ['password', 'Student password', 'At least 8 characters', 'password']] },
+  teacher: { title: 'Add a teacher', submit: 'Add teacher', fields: [['name', 'Teacher full name', 'Full name'], ['email', 'Teacher email address', 'name@example.com', 'email'], ['teacherType', 'Teacher category', 'Select a category', 'select', ['class', 'subject']], ['classIds', 'Assigned classes', 'Select one or more classes', 'classes'], ['subject', 'Subject taught', 'Select a subject', 'subject'], ['phone', 'Phone number', 'Optional'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
   parent: { title: 'Add a parent / guardian', submit: 'Add parent', fields: [['name', 'Parent / guardian name', 'Full name'], ['email', 'Email address', 'name@example.com', 'email'], ['phone', 'Phone number', 'Optional'], ['studentAdmissionNumber', 'Linked student admission number', 'Optional'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
   class: { title: 'Add a class', submit: 'Create class', fields: [['stage', 'School section', 'Select a section', 'select', ['Nursery', 'Primary', 'Junior Secondary', 'Senior Secondary']], ['name', 'Class name', 'Select a class', 'classLevel'], ['track', 'Senior secondary stream', 'Select a stream', 'select', ['Science', 'Art', 'Commercial']], ['arm', 'Arm', 'e.g. A'], ['capacity', 'Class capacity', 'e.g. 30', 'number']] },
   announcement: { title: 'New announcement', submit: 'Post announcement', fields: [['title', 'Announcement title', 'Required'], ['message', 'Message', 'Write the school notice', 'textarea'], ['audience', 'Audience', 'Whole school, parents, class']] },
   payment: { title: 'Record payment', submit: 'Save payment', fields: [['studentAdmissionNumber', 'Student admission number', 'Optional'], ['payerName', 'Payer name', 'Required'], ['amount', 'Amount', 'Numbers only', 'number'], ['category', 'Fee category', 'Tuition, transport, etc.'], ['method', 'Payment method', 'Cash, transfer, POS']] },
   event: { title: 'Add event or deadline', submit: 'Save event', fields: [['title', 'Event or deadline', 'Required'], ['date', 'Date', '', 'date'], ['type', 'Type', 'Exam, event, holiday, deadline']] },
-  period: { title: 'Add timetable period', submit: 'Add period', fields: [['classId', 'Class', 'Select a class', 'class'], ['day', 'Day', 'Monday', 'select', ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']], ['subject', 'Subject', 'e.g. English Language'], ['teacherName', 'Teacher name', 'Optional'], ['startTime', 'Start time', '', 'time'], ['endTime', 'End time', '', 'time']] },
-  assessment: { title: 'Schedule a test or examination', submit: 'Schedule assessment', fields: [['classId', 'Class', 'Select a class', 'class'], ['kind', 'Assessment type', 'Test', 'select', ['Test', 'Examination', 'Quiz']], ['title', 'Assessment title', 'e.g. Mid-term assessment'], ['subject', 'Subject', 'e.g. Mathematics'], ['date', 'Date', '', 'date'], ['startTime', 'Start time', '', 'time'], ['durationMinutes', 'Duration (minutes)', 'e.g. 60', 'number']] },
+  period: { title: 'Add timetable period', submit: 'Add period', fields: [['classId', 'Class', 'Select a class', 'class'], ['day', 'Day', 'Monday', 'select', ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']], ['subject', 'Subject', 'Select a subject', 'subject'], ['teacherName', 'Teacher name', 'Optional'], ['startTime', 'Start time', '', 'time'], ['endTime', 'End time', '', 'time']] },
+  assessment: { title: 'Schedule a test or examination', submit: 'Schedule assessment', fields: [['classId', 'Class', 'Select a class', 'class'], ['kind', 'Assessment type', 'Test', 'select', ['Test', 'Examination', 'Quiz']], ['title', 'Assessment title', 'e.g. Mid-term assessment'], ['subject', 'Subject', 'Select a subject', 'subject'], ['date', 'Date', '', 'date'], ['startTime', 'Start time', '', 'time'], ['durationMinutes', 'Duration (minutes)', 'e.g. 60', 'number']] },
 };
-function RecordModal({ kind, workspace, onClose, onSave }) { const config = FORM_CONFIG[kind]; const [error, setError] = useState(''); const [saving, setSaving] = useState(false); const [stage, setStage] = useState(''); if (!config) return null; const submit = async (event) => { event.preventDefault(); setError(''); setSaving(true); try { const values = Object.fromEntries(new FormData(event.currentTarget).entries()); await onSave(kind, values); } catch (saveError) { setError(saveError instanceof Error ? saveError.message : 'Could not save this record.'); } finally { setSaving(false); } }; return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header className="modal-header"><div><span className="eyebrow">SCHOOL WORKSPACE</span><h2 id="modal-title">{config.title}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={19} /></button></header><form className="modal-form" onSubmit={submit}><div className="modal-fields">{config.fields.map(([name, label, placeholder, type = 'text', options]) => <label key={name}>{label}{type === 'textarea' ? <textarea name={name} placeholder={placeholder} rows="4" required={['title', 'message'].includes(name)} /> : type === 'select' ? <select name={name} defaultValue={name === 'day' ? 'Monday' : ''} required={name === 'stage'} onChange={name === 'stage' ? (event) => setStage(event.target.value) : undefined}><option value="" disabled>{placeholder}</option>{options.map((option) => <option key={option} value={option}>{option}</option>)}</select> : type === 'classLevel' ? <select name={name} defaultValue="" required disabled={!stage}><option value="" disabled>{stage ? placeholder : 'Select a school section first'}</option>{(CLASS_LEVELS[stage] || []).map((option) => <option key={option} value={option}>{option}</option>)}</select> : type === 'class' ? <select name={name} defaultValue="" required><option value="" disabled>{placeholder}</option>{workspace.classes.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select> : <input name={name} type={type} placeholder={placeholder} min={type === 'number' ? '0' : undefined} required={['name', 'admissionNumber', 'className', 'email', 'password', 'stage', 'amount', 'category', 'payerName', 'date', 'classId', 'subject', 'title', 'startTime', 'endTime'].includes(name)} />}</label>)}</div>{error && <div className="form-alert" role="alert">{error}</div>}<div className="modal-actions"><button type="button" className="button-secondary" onClick={onClose}>Cancel</button><button className="button-primary" disabled={saving}>{saving ? 'Saving…' : config.submit}<ArrowRight size={16} /></button></div></form></section></div>; }
+function RecordModal({ kind, workspace, student, onClose, onSave }) {
+  const config = FORM_CONFIG[kind];
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [stage, setStage] = useState('');
+  const [teacherType, setTeacherType] = useState('');
+  if (!config) return null;
+
+  const availableClasses = workspace.classes.filter((item) => item.status !== 'Inactive');
+  const subjectOptions = [...new Set([
+    ...COMMON_SUBJECTS,
+    ...workspace.classTimetable.map((item) => item.subject),
+    ...workspace.scheduledAssessments.map((item) => item.subject),
+    ...workspace.staff.flatMap((item) => item.subjects || []),
+  ].map((subject) => String(subject || '').trim()).filter(Boolean))].sort();
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setError('');
+    setSaving(true);
+    try {
+      const formData = new FormData(event.currentTarget);
+      const values = Object.fromEntries(formData.entries());
+      if (kind === 'teacher') values.classIds = formData.getAll('classIds');
+      if (kind === 'studentPassword') values.admissionNumber = student?.admissionNumber || '';
+      await onSave(kind, values);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Could not save this record.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const requiredFields = ['name', 'admissionNumber', 'className', 'email', 'password', 'stage', 'teacherType', 'amount', 'category', 'payerName', 'date', 'classId', 'subject', 'title', 'startTime', 'endTime'];
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <header className="modal-header">
+          <div><span className="eyebrow">SCHOOL WORKSPACE</span><h2 id="modal-title">{config.title}</h2></div>
+          <button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={19} /></button>
+        </header>
+        <form className="modal-form" onSubmit={submit}>
+          {kind === 'studentPassword' && <p className="password-reset-target">Set a new sign-in password for <strong>{student?.name}</strong> ({student?.admissionNumber}). Share it with the student securely.</p>}
+          <div className="modal-fields">
+            {config.fields.map(([name, label, placeholder, type = 'text', options]) => {
+              if (kind === 'teacher' && name === 'subject' && teacherType !== 'subject') return null;
+              if (type === 'textarea') {
+                return <label key={name}>{label}<textarea name={name} placeholder={placeholder} rows="4" required={['title', 'message'].includes(name)} /></label>;
+              }
+              if (type === 'select') {
+                return (
+                  <label key={name}>{label}
+                    <select
+                      name={name}
+                      defaultValue={name === 'day' ? 'Monday' : ''}
+                      required={requiredFields.includes(name)}
+                      onChange={name === 'stage'
+                        ? (event) => setStage(event.target.value)
+                        : name === 'teacherType' ? (event) => setTeacherType(event.target.value) : undefined}
+                    >
+                      <option value="" disabled>{placeholder}</option>
+                      {options.map((option) => <option key={option} value={option}>{option}</option>)}
+                    </select>
+                  </label>
+                );
+              }
+              if (type === 'classLevel') {
+                return <label key={name}>{label}<select name={name} defaultValue="" required disabled={!stage}><option value="" disabled>{stage ? placeholder : 'Select a school section first'}</option>{(CLASS_LEVELS[stage] || []).map((option) => <option key={option} value={option}>{option}</option>)}</select></label>;
+              }
+              if (type === 'studentClass') {
+                return <label key={name}>{label}<select name={name} defaultValue="" required><option value="" disabled>{availableClasses.length ? placeholder : 'Create a class first'}</option>{availableClasses.map((item) => <option key={item.id} value={classLabel(item)}>{classLabel(item)}</option>)}</select></label>;
+              }
+              if (type === 'class') {
+                return <label key={name}>{label}<select name={name} defaultValue="" required><option value="" disabled>{placeholder}</option>{availableClasses.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>;
+              }
+              if (type === 'classes') {
+                return (
+                  <fieldset key={name} className="class-checkbox-field">
+                    <legend>{label}</legend>
+                    {availableClasses.length
+                      ? availableClasses.map((item) => <label key={item.id}><input type="checkbox" name={name} value={item.id} />{classLabel(item)}</label>)
+                      : <small>Create a class before assigning teachers.</small>}
+                  </fieldset>
+                );
+              }
+              if (type === 'subject') {
+                return <label key={name}>{label}<select name={name} defaultValue="" required={requiredFields.includes(name)}><option value="" disabled>{placeholder}</option>{subjectOptions.map((subject) => <option key={subject} value={subject}>{subject}</option>)}</select></label>;
+              }
+              return <label key={name}>{label}<input name={name} type={type} placeholder={placeholder} min={type === 'number' ? '0' : undefined} minLength={type === 'password' ? 8 : undefined} required={requiredFields.includes(name)} /></label>;
+            })}
+          </div>
+          {error && <div className="form-alert" role="alert">{error}</div>}
+          <div className="modal-actions">
+            <button type="button" className="button-secondary" onClick={onClose}>Cancel</button>
+            <button className="button-primary" disabled={saving}>{saving ? 'Saving…' : config.submit}<ArrowRight size={16} /></button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
 
 function IdCardDialog({ card, workspace, onClose }) {
   const { person, type, identifier } = card;

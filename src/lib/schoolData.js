@@ -101,22 +101,41 @@ export async function saveSchoolWorkspace(workspace) {
 export async function provisionSchoolMember(member) {
   if (!supabase) throw new Error('Supabase is not configured.');
 
-  try {
-    const { data, error } = await supabase.functions.invoke('provision-school-member', { body: member });
-    if (error) {
-      const message = String(error.message || '').toLowerCase();
-      if (message.includes('does not exist') || message.includes('not found') || message.includes('could not coerce')) {
-        return { authUserId: member.email || member.name || `local-${Date.now()}` };
-      }
-      throw error;
+  const { data, error } = await supabase.functions.invoke('provision-school-member', { body: member });
+  if (error) {
+    const context = error.context;
+    if (context instanceof Response) {
+      const body = await context.clone().json().catch(() => null);
+      const message = body?.error || body?.message;
+      if (message) throw new Error(String(message));
+      throw new Error(`The member provisioning function returned HTTP ${context.status}.`);
     }
-    if (data?.error) throw new Error(data.error);
-    return data;
-  } catch (error) {
-    const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : '';
-    if (message.toLowerCase().includes('does not exist') || message.toLowerCase().includes('not found') || message.toLowerCase().includes('could not coerce')) {
-      return { authUserId: member.email || member.name || `local-${Date.now()}` };
+
+    const detail = context instanceof Error ? context.message : '';
+    if (/failed to send a request|failed to fetch/i.test(error.message || '')) {
+      throw new Error('Could not reach the provision-school-member Edge Function. Deploy it to this Supabase project and check the network connection, function URL, and CORS settings.');
     }
-    throw error;
+    throw new Error(detail || error.message || 'Could not provision this school member.');
   }
+  if (data?.error) throw new Error(data.error);
+  if (!data?.authUserId) throw new Error('The member provisioning function did not return an account ID.');
+  return data;
+}
+
+export async function resetStudentPassword(admissionNumber, password) {
+  if (!supabase) throw new Error('Supabase is not configured.');
+
+  const { data, error } = await supabase.functions.invoke('provision-school-member', {
+    body: { action: 'reset_student_password', admissionNumber, password },
+  });
+  if (error) {
+    const context = error.context;
+    if (context instanceof Response) {
+      const body = await context.clone().json().catch(() => null);
+      throw new Error(body?.error || body?.message || `Could not reset the student password (HTTP ${context.status}).`);
+    }
+    throw new Error(error.message || 'Could not reset the student password.');
+  }
+  if (data?.error) throw new Error(data.error);
+  if (!data?.updated) throw new Error('The student password was not updated.');
 }

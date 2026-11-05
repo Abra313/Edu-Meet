@@ -41,6 +41,28 @@ Deno.serve(async (request) => {
 
   let body: Record<string, unknown>;
   try { body = await request.json(); } catch { return response({ error: 'Invalid request body.' }, 400); }
+  if (body.action === 'reset_student_password') {
+    const admissionNumber = String(body.admissionNumber || '').trim().toUpperCase();
+    const password = String(body.password || '');
+    if (!admissionNumber || password.length < 8) {
+      return response({ error: 'Enter the student admission number and a new password with at least 8 characters.' }, 400);
+    }
+
+    const { data: studentProfile, error: studentProfileError } = await adminClient
+      .from('profiles')
+      .select('id')
+      .eq('school_id', adminProfile.school_id)
+      .eq('role', 'student')
+      .eq('admission_number', admissionNumber)
+      .maybeSingle();
+    if (studentProfileError) return response({ error: studentProfileError.message }, 500);
+    if (!studentProfile) return response({ error: 'No student with this admission number was found in your school.' }, 404);
+
+    const { error: passwordError } = await adminClient.auth.admin.updateUserById(studentProfile.id, { password });
+    if (passwordError) return response({ error: passwordError.message }, 400);
+    return response({ updated: true });
+  }
+
   const role = String(body.role || '');
   const name = String(body.name || '').trim();
   const password = String(body.password || '');
