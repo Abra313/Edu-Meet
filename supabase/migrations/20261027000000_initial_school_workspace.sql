@@ -19,6 +19,9 @@ create table if not exists public.profiles (
   admission_number text,
   class_name text not null default '',
   class_ids text[] not null default array[]::text[],
+  teacher_type text default 'class' check (teacher_type in ('class', 'subject')),
+  teacher_subject text not null default '',
+  teacher_subjects text[] not null default array[]::text[],
   linked_student_admission_number text not null default '',
   status text not null default 'Active' check (status in ('Active', 'Inactive')),
   created_at timestamptz not null default now(),
@@ -76,6 +79,33 @@ drop trigger if exists auth_user_create_school on auth.users;
 create trigger auth_user_create_school
 after insert on auth.users
 for each row execute procedure public.create_school_for_owner();
+
+-- Backfill accounts created before this trigger was installed.
+insert into public.schools (name, created_by)
+select
+coalesce(nullif(trim(user_record.raw_user_meta_data->>'school_name'), ''), 'Your school'),
+user_record.id
+from auth.users user_record
+where coalesce(user_record.raw_user_meta_data->>'signup_type', '') = 'school_owner'
+and not exists (
+  select 1 from public.schools existing_school
+  where existing_school.created_by = user_record.id
+);
+
+insert into public.profiles (id, school_id, role, full_name, email)
+select
+user_record.id,
+existing_school.id,
+'admin',
+coalesce(nullif(trim(user_record.raw_user_meta_data->>'full_name'), ''), 'School owner'),
+lower(user_record.email)
+from auth.users user_record
+join public.schools existing_school on existing_school.created_by = user_record.id
+where coalesce(user_record.raw_user_meta_data->>'signup_type', '') = 'school_owner'
+and not exists (
+  select 1 from public.profiles existing_profile
+  where existing_profile.id = user_record.id
+);
 
 create or replace function public.current_school_id()
 returns uuid
@@ -207,8 +237,10 @@ begin
       'name', user_profile.full_name,
       'email', user_profile.email,
       'role', user_profile.role,
-      'teacherType', 'class',
+      'teacherType', coalesce(user_profile.teacher_type, 'class'),
       'classIds', to_jsonb(user_profile.class_ids),
+      'subject', coalesce(user_profile.teacher_subject, ''),
+      'subjects', coalesce(to_jsonb(user_profile.teacher_subjects), '[]'::jsonb),
       'status', user_profile.status
     ));
   else

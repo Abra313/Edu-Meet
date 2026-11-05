@@ -6,7 +6,9 @@ import {
 } from 'lucide-react';
 import LandingPage from './LandingPage.jsx';
 import { supabase, supabaseConfigured } from './lib/supabase.js';
-import { loadSchoolContext, saveSchoolWorkspace, provisionSchoolMember } from './lib/schoolData.js';
+import { loadSchoolContext, normalizeWorkspace, saveSchoolWorkspace, provisionSchoolMember } from './lib/schoolData.js';
+import { clearPendingWorkspaceSync, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
+import { getBrowserInstallPrompt } from './lib/pwa.js';
 
 const KEYS = {
   accounts: '@edu-meet/accounts',
@@ -79,6 +81,11 @@ function loadAccounts() {
   const roleAssignments = readJson(KEYS.roles, {});
   if (!accounts.some((account) => account.uid === SUPER_ADMIN.uid)) accounts.push(SUPER_ADMIN);
   roleAssignments[SUPER_ADMIN.uid] = 'super-admin';
+  accounts.forEach((account) => {
+    if (!roleAssignments[account.uid]) {
+      roleAssignments[account.uid] = account.uid === SUPER_ADMIN.uid ? 'super-admin' : 'admin';
+    }
+  });
   writeJson(KEYS.accounts, accounts);
   writeJson(KEYS.roles, roleAssignments);
   return { accounts, roleAssignments };
@@ -108,27 +115,107 @@ function App() {
   const [authError, setAuthError] = useState('');
   const [authNotice, setAuthNotice] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
+  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState('');
+  const [resendBusy, setResendBusy] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [modal, setModal] = useState('');
   const [generatedIdCard, setGeneratedIdCard] = useState(null);
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState('');
+  const [onlineState, setOnlineState] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [installPrompt, setInstallPrompt] = useState(null);
+
+  useEffect(() => {
+    setAccountsState(loadAccounts());
+  }, []);
+
+  useEffect(() => {
+    const updateConnection = () => setOnlineState(navigator.onLine);
+    const handleOffline = () => { setOnlineState(false); setNotice('You are offline. Your recent changes are being stored locally.'); };
+    const handleOnline = () => { setOnlineState(true); setNotice('Back online. Syncing your pending changes.'); };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', updateConnection);
+    updateConnection();
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('focus', updateConnection);
+    };
+  }, []);
+
+  useEffect(() => {
+    const updatePrompt = () => setInstallPrompt(getBrowserInstallPrompt());
+    window.addEventListener('pwa:needs-refresh', updatePrompt);
+    updatePrompt();
+    return () => window.removeEventListener('pwa:needs-refresh', updatePrompt);
+  }, []);
 
   useEffect(() => {
     let active = true;
     const restoreSession = async () => {
       try {
-        if (!supabaseConfigured || !supabase) return;
+        if (!supabaseConfigured || !supabase) {
+          const local = readJson(KEYS.workspace, null);
+          if (local && active) {
+            setWorkspace(readWorkspace({}));
+            setUser({ uid: 'local-demo', name: 'Offline user', email: 'offline@edu-meet.local', schoolId: 'local', schoolName: 'Your school', role: 'admin' });
+          }
+          return;
+        }
         const { data, error } = await supabase.auth.getSession();
         if (error) throw error;
-        if (!data.session) return;
-        const context = await loadSchoolContext(data.session.user);
+        if (!data.session) {
+          const local = readJson(KEYS.workspace, null);
+          if (local && active) {
+            setWorkspace(readWorkspace({}));
+            setUser({ uid: 'local-demo', name: 'Offline user', email: 'offline@edu-meet.local', schoolId: 'local', schoolName: 'Your school', role: 'admin' });
+          }
+          return;
+        }
+        let context;
+        try {
+          context = await loadSchoolContext(data.session.user);
+        } catch (error) {
+          const cached = !navigator.onLine ? await restoreLocalWorkspace({ uid: data.session.user.id }) : null;
+          if (!cached) throw error;
+
+          const cachedWorkspace = normalizeWorkspace(cached);
+          const cachedUser = cached._offlineUser || {};
+          const authUser = data.session.user;
+          const user = {
+            uid: authUser.id,
+            id: cachedUser.id || authUser.id,
+            name: cachedUser.name || cachedWorkspace.profile.name || authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'School user',
+            email: cachedUser.email || authUser.email || '',
+            schoolId: cachedUser.schoolId || authUser.user_metadata?.school_id || 'local-school',
+            schoolName: cachedUser.schoolName || cachedWorkspace.profile.schoolName || authUser.user_metadata?.school_name || 'Your school',
+            role: cachedUser.role || authUser.user_metadata?.role || 'admin',
+            status: cachedUser.status || 'Active',
+            phone: cachedUser.phone || '',
+            admissionNumber: cachedUser.admissionNumber || '',
+            className: cachedUser.className || '',
+          };
+          if (active) {
+            setWorkspace(cachedWorkspace);
+            setUser(user);
+          }
+          return;
+        }
         if (active) {
           setWorkspace(context.workspace);
           setUser(context.user);
+          await persistLocalWorkspace(context.user, context.workspace);
         }
       } catch (error) {
-        if (active) setAuthError(`Could not restore your saved session. ${error instanceof Error ? error.message : 'Please sign in again.'}`);
+        if (active) {
+          const fallback = readJson(KEYS.workspace, null);
+          if (fallback) {
+            setWorkspace(readWorkspace({}));
+            setUser({ uid: 'local-demo', name: 'Offline user', email: 'offline@edu-meet.local', schoolId: 'local', schoolName: 'Your school', role: 'admin' });
+          }
+          setAuthError(`Could not restore your saved session. ${error instanceof Error ? error.message : 'Please sign in again.'}`);
+        }
       } finally {
         if (active) setAuthLoading(false);
       }
@@ -138,9 +225,51 @@ function App() {
   }, []);
 
   const persistWorkspace = async (updated) => {
-    await saveSchoolWorkspace(updated);
+    let localPersistenceError = null;
+    if (user) {
+      const localRecord = await persistLocalWorkspace(user, updated);
+      const syncOperation = await queueSyncOperation({ userId: user.uid, entity: 'workspace', payload: updated });
+      if (!localRecord || !syncOperation) {
+        localPersistenceError = new Error('Could not save your workspace locally for offline sync.');
+      }
+    }
+    try {
+      await saveSchoolWorkspace(updated);
+      if (user) await clearPendingWorkspaceSync(user.uid);
+    } catch (error) {
+      if (navigator.onLine) {
+        throw error;
+      }
+      if (localPersistenceError) throw localPersistenceError;
+      setNotice('You are offline. The workspace was saved in your browser and will sync when the connection returns.');
+    }
     setWorkspace(updated);
   };
+
+  useEffect(() => {
+    if (!user || !supabaseConfigured || !supabase || !onlineState) return undefined;
+
+    let active = true;
+    const syncPendingWorkspace = async () => {
+      const pending = await getPendingSyncOperations(user.uid);
+      const latestWorkspace = pending.filter((operation) => operation.entity === 'workspace').at(-1);
+      if (!latestWorkspace) return;
+
+      try {
+        await saveSchoolWorkspace(latestWorkspace.payload);
+        await clearPendingWorkspaceSync(user.uid);
+        if (active) setNotice('Your saved changes have synced to the database.');
+      } catch (error) {
+        if (!active) return;
+        const message = error instanceof Error ? error.message : 'Please try again when you are online.';
+        setNotice(`Could not sync your saved changes. ${message}`);
+      }
+    };
+
+    syncPendingWorkspace();
+    return () => { active = false; };
+  }, [user, onlineState]);
+
   const signOut = async () => {
     if (supabase) await supabase.auth.signOut();
     setUser(null);
@@ -164,6 +293,7 @@ function App() {
     if (password.length < 8) { setAuthError('Your password must be at least 8 characters.'); return; }
     setAuthBusy(true);
     try {
+      const defaultRoleAssignment = loginType === 'student' ? 'student' : 'admin';
       if (authMode === 'signUp') {
         const name = String(form.get('name') || '').trim();
         const email = String(form.get('email') || '').trim().toLowerCase();
@@ -171,16 +301,26 @@ function App() {
         if (!name) throw new Error('Enter your full name.');
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address.');
         if (password !== confirmPassword) throw new Error('The passwords do not match.');
+        setPendingConfirmationEmail('');
         const { data, error } = await supabase.auth.signUp({
           email,
           password,
-          options: { data: { signup_type: 'school_owner', full_name: name, school_name: 'Your school' } },
+          options: {
+            emailRedirectTo: `${window.location.origin}/`,
+            data: { signup_type: 'school_owner', full_name: name, school_name: 'Your school' },
+          },
         });
         if (error) throw error;
-        if (!data.session || !data.user) {
-          setAuthNotice('Check your email to confirm your account, then sign in to continue.');
+        if (!data.user) throw new Error('Supabase did not return the new account. Please try again.');
+        if (!data.session) {
+          setPendingConfirmationEmail(email);
+          setAuthNotice('Your account was created. Supabase was asked to send a confirmation email. Check your inbox and spam folder; if it does not arrive, use the resend option below.');
           return;
         }
+        const roleAssignments = readJson(KEYS.roles, {});
+        roleAssignments[data.user.id] = defaultRoleAssignment;
+        writeJson(KEYS.roles, roleAssignments);
+        setAccountsState(loadAccounts());
         const context = await loadSchoolContext(data.user);
         setWorkspace(context.workspace);
         setUser(context.user);
@@ -197,6 +337,9 @@ function App() {
           refresh_token: data.refresh_token,
         });
         if (sessionError) throw sessionError;
+        const roleAssignments = readJson(KEYS.roles, {});
+        roleAssignments[sessionData.user.id] = 'student';
+        writeJson(KEYS.roles, roleAssignments);
         const context = await loadSchoolContext(sessionData.user);
         setWorkspace(context.workspace);
         setUser(context.user);
@@ -206,12 +349,39 @@ function App() {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address.');
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw error;
+      const roleAssignments = readJson(KEYS.roles, {});
+      roleAssignments[data.user.id] = defaultRoleAssignment;
+      writeJson(KEYS.roles, roleAssignments);
+      setAccountsState(loadAccounts());
       const context = await loadSchoolContext(data.user);
       setWorkspace(context.workspace);
       setUser(context.user);
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : 'We could not sign in. Please try again.');
+      const message = error && typeof error === 'object' && 'message' in error
+        ? String(error.message)
+        : error instanceof Error ? error.message : 'We could not sign in. Please try again.';
+      setAuthError(message);
     } finally { setAuthBusy(false); }
+  };
+
+  const resendConfirmation = async () => {
+    if (!supabase || !pendingConfirmationEmail) return;
+    setAuthError('');
+    setAuthNotice('');
+    setResendBusy(true);
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: pendingConfirmationEmail,
+        options: { emailRedirectTo: `${window.location.origin}/` },
+      });
+      if (error) throw error;
+      setAuthNotice('A new confirmation email was requested. Check your inbox and spam folder.');
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Could not resend the confirmation email. Please try again.');
+    } finally {
+      setResendBusy(false);
+    }
   };
 
   const visibleNav = useMemo(() => {
@@ -260,10 +430,26 @@ function App() {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address.');
       if (values.password.length < 8) throw new Error('Set a temporary password with at least 8 characters.');
       if (kind === 'teacher' && !values.classId) throw new Error('Assign the teacher to at least one class.');
+      if (kind === 'teacher' && values.teacherType === 'subject' && !values.subject?.trim()) throw new Error('Enter the subject taught by this subject teacher.');
       const studentAdmissionNumber = values.studentAdmissionNumber?.trim().toUpperCase() || '';
       if (kind === 'parent' && studentAdmissionNumber && !workspace.students.some((student) => student.admissionNumber === studentAdmissionNumber)) throw new Error('No student with this admission number was found in the school register.');
       const staffId = `TCH-${id.split('-').at(-1).toUpperCase()}`;
-      const staffMember = { id, authUid: id, staffId, name: values.name.trim(), email, phone: values.phone.trim(), studentAdmissionNumber, role: kind, status: 'Active', classIds: values.classId ? [values.classId] : [], teacherType: 'class', subjects: [] };
+      const teacherType = values.teacherType === 'subject' ? 'subject' : 'class';
+      const staffMember = {
+        id,
+        authUid: id,
+        staffId,
+        name: values.name.trim(),
+        email,
+        phone: values.phone.trim(),
+        studentAdmissionNumber,
+        role: kind,
+        status: 'Active',
+        classIds: values.classId ? [values.classId] : [],
+        teacherType,
+        subjects: teacherType === 'subject' && values.subject ? [values.subject.trim()] : [],
+        subject: teacherType === 'subject' ? values.subject?.trim() || '' : '',
+      };
       const provisioned = await provisionSchoolMember({
         role: kind,
         name: staffMember.name,
@@ -271,6 +457,9 @@ function App() {
         phone: staffMember.phone,
         password: values.password,
         staffId: kind === 'teacher' ? staffId : undefined,
+        teacherType,
+        subject: staffMember.subject,
+        className: values.classId ? (workspace.classes.find((item) => item.id === values.classId)?.name || '') : '',
         classIds: staffMember.classIds,
         linkedStudentAdmissionNumber: studentAdmissionNumber,
         workspaceRecord: staffMember,
@@ -331,7 +520,7 @@ function App() {
         onLogin={() => { setAuthMode('signIn'); setLoginType('staff'); setAuthError(''); setShowAuth(true); }}
       />;
     }
-    return <AuthScreen mode={authMode} setMode={setAuthMode} loginType={loginType} setLoginType={setLoginType} onSubmit={handleAuth} error={authError} notice={authNotice} busy={authBusy} onHome={() => setShowAuth(false)} />;
+    return <AuthScreen mode={authMode} setMode={setAuthMode} loginType={loginType} setLoginType={setLoginType} onSubmit={handleAuth} onResendConfirmation={resendConfirmation} pendingConfirmationEmail={pendingConfirmationEmail} resendBusy={resendBusy} error={authError} notice={authNotice} busy={authBusy} supabaseConfigured={supabaseConfigured} onHome={() => setShowAuth(false)} />;
   }
 
   const schoolName = workspace.profile.schoolName || user.schoolName || 'Your school';
@@ -369,7 +558,7 @@ function App() {
   );
 }
 
-function AuthScreen({ mode, setMode, loginType, setLoginType, onSubmit, error, notice, busy, onHome }) {
+function AuthScreen({ mode, setMode, loginType, setLoginType, onSubmit, onResendConfirmation, pendingConfirmationEmail, resendBusy, error, notice, busy, supabaseConfigured, onHome }) {
   const isSignUp = mode === 'signUp';
   const student = loginType === 'student';
   return <main className="auth-layout"><section className="auth-story"><div className="auth-brand"><img src="/edu-meet-logo.png" alt="Edu-Meet" /></div><div className="story-copy"><span className="story-kicker"><i /> YOUR SCHOOL, CONNECTED</span><h1>Every part of school,<br /><em>in sync.</em></h1><p>One calm place for school operations, teaching, and the people who make learning matter.</p><div className="story-points"><span><Users size={17} /> People & classes</span><span><CalendarDays size={17} /> Timetables & attendance</span><span><Bell size={17} /> School updates</span></div></div><div className="story-footer">A simpler school day starts here.</div></section><section className="auth-main"><div className="auth-mobile-brand"><img src="/edu-meet-logo.png" alt="Edu-Meet" /></div><button className="auth-back" onClick={onHome}><ArrowLeft size={15} /> Home</button><div className="auth-card"><div className="auth-topline"><div><span className="eyebrow">{isSignUp ? 'SET UP YOUR SCHOOL' : 'WELCOME BACK'}</span><h2>{isSignUp ? 'Create your school account' : student ? 'Student sign in' : 'Sign in'}</h2><p>{isSignUp ? 'Create an owner account to set up your school workspace and manage its day-to-day operations.' : student ? 'Use the admission number and password provided by your school to continue to your learning workspace.' : 'Sign in to continue to your school workspace.'}</p></div><div className="auth-mark"><GraduationCap size={22} /></div></div>{!isSignUp && <div className="login-tabs" role="tablist" aria-label="Account type"><button className={loginType === 'staff' ? 'selected' : ''} onClick={() => setLoginType('staff')}>Staff & parents</button><button className={student ? 'selected' : ''} onClick={() => setLoginType('student')}>Students</button><button className={loginType === 'owner' ? 'selected' : ''} onClick={() => { setLoginType('owner'); setMode('signUp'); }}>Admin / Owner</button></div>}
@@ -379,10 +568,11 @@ function AuthScreen({ mode, setMode, loginType, setLoginType, onSubmit, error, n
       <label>Password<input name="password" type="password" autoComplete={isSignUp ? 'new-password' : 'current-password'} placeholder="At least 8 characters" minLength="8" required /></label>
       {isSignUp && <label>Confirm password<input name="confirmPassword" type="password" autoComplete="new-password" placeholder="Re-enter your password" required /></label>}
       {error && <div className="form-alert" role="alert">{error}</div>}{notice && <div className="form-notice">{notice}</div>}
+      {isSignUp && pendingConfirmationEmail && <button type="button" className="text-link" onClick={onResendConfirmation} disabled={resendBusy}>{resendBusy ? 'Requesting email…' : 'Resend confirmation email'}</button>}
       <button className="button-primary auth-submit" disabled={busy}>{busy ? <><span className="spinner" /> Please wait</> : isSignUp ? 'Create account' : 'Sign in'}<ArrowRight size={17} /></button>
     </form>
     {isSignUp ? <p className="auth-switch">Already have an account? <button onClick={() => { setMode('signIn'); setLoginType('staff'); }}>Back to sign in</button></p> : <p className="auth-switch">New to Edu-Meet? <button onClick={() => { setMode('signUp'); setLoginType('owner'); }}>Set up your school</button></p>}
-    <div className="local-note"><Shield size={15} /><span>Web preview · Data stays in this browser on this device.</span></div>
+    <div className="local-note"><Shield size={15} /><span>{supabaseConfigured ? 'Authentication and school records are stored securely with Supabase.' : 'Web preview · Data stays in this browser on this device.'}</span></div>
   </div><footer className="auth-footer">© {new Date().getFullYear()} Edu-Meet <span>·</span> School operations, made simpler</footer></section></main>;
 }
 
@@ -518,7 +708,7 @@ function AccessPanel({ accountsState, setAccountsState }) { const { accounts, ro
 
 const FORM_CONFIG = {
   student: { title: 'Add a student', submit: 'Add student', fields: [['name', 'Student full name', 'e.g. Ada Okafor'], ['admissionNumber', 'Admission number', 'e.g. EDU-2026-001'], ['className', 'Class and arm', 'e.g. Primary 3 A'], ['parentName', 'Parent / guardian name', 'Optional'], ['parentPhone', 'Parent phone', 'Optional'], ['password', 'Student password', 'At least 8 characters', 'password']] },
-  teacher: { title: 'Add a teacher', submit: 'Add teacher', fields: [['name', 'Teacher full name', 'Full name'], ['email', 'Teacher email address', 'name@example.com', 'email'], ['classId', 'Assigned class', 'Select a class', 'class'], ['phone', 'Phone number', 'Optional'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
+  teacher: { title: 'Add a teacher', submit: 'Add teacher', fields: [['name', 'Teacher full name', 'Full name'], ['email', 'Teacher email address', 'name@example.com', 'email'], ['teacherType', 'Teacher category', 'Select a category', 'select', ['class', 'subject']], ['classId', 'Assigned class', 'Select a class', 'class'], ['subject', 'Subject taught', 'e.g. Mathematics'], ['phone', 'Phone number', 'Optional'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
   parent: { title: 'Add a parent / guardian', submit: 'Add parent', fields: [['name', 'Parent / guardian name', 'Full name'], ['email', 'Email address', 'name@example.com', 'email'], ['phone', 'Phone number', 'Optional'], ['studentAdmissionNumber', 'Linked student admission number', 'Optional'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
   class: { title: 'Add a class', submit: 'Create class', fields: [['stage', 'School section', 'Select a section', 'select', ['Nursery', 'Primary', 'Junior Secondary', 'Senior Secondary']], ['name', 'Class name', 'Select a class', 'classLevel'], ['track', 'Senior secondary stream', 'Select a stream', 'select', ['Science', 'Art', 'Commercial']], ['arm', 'Arm', 'e.g. A'], ['capacity', 'Class capacity', 'e.g. 30', 'number']] },
   announcement: { title: 'New announcement', submit: 'Post announcement', fields: [['title', 'Announcement title', 'Required'], ['message', 'Message', 'Write the school notice', 'textarea'], ['audience', 'Audience', 'Whole school, parents, class']] },

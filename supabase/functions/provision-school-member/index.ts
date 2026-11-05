@@ -36,7 +36,7 @@ Deno.serve(async (request) => {
     .from('profiles')
     .select('school_id, role')
     .eq('id', authData.user.id)
-    .single();
+    .maybeSingle();
   if (profileError || adminProfile?.role !== 'admin') return response({ error: 'Only school administrators can add members.' }, 403);
 
   let body: Record<string, unknown>;
@@ -51,11 +51,16 @@ Deno.serve(async (request) => {
   if (role === 'student' && !admissionNumber) return response({ error: 'Admission number is required.' }, 400);
   if (role !== 'student' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return response({ error: 'Enter a valid email address.' }, 400);
 
-  const { data: school } = await adminClient.from('schools').select('name').eq('id', adminProfile.school_id).single();
+  const { data: school, error: schoolError } = await adminClient.from('schools').select('name').eq('id', adminProfile.school_id).maybeSingle();
+  if (schoolError) {
+    return response({ error: schoolError.message }, 500);
+  }
   const authEmail = role === 'student'
     ? await studentEmail(adminProfile.school_id, admissionNumber)
     : email;
   const staffId = role === 'teacher' ? String(body.staffId || '') : null;
+  const teacherType = role === 'teacher' ? (String(body.teacherType || 'class') === 'subject' ? 'subject' : 'class') : null;
+  const teacherSubject = role === 'teacher' ? String(body.subject || '').trim() : '';
   const classIds = Array.isArray(body.classIds) ? body.classIds.map(String) : [];
   const workspaceRecord = body.workspaceRecord && typeof body.workspaceRecord === 'object'
     ? body.workspaceRecord as Record<string, unknown>
@@ -64,6 +69,7 @@ Deno.serve(async (request) => {
     return response({ error: 'Member workspace record is invalid.' }, 400);
   }
   if (role === 'teacher' && classIds.length === 0) return response({ error: 'Assign the teacher to at least one class.' }, 400);
+  if (role === 'teacher' && teacherType === 'subject' && !teacherSubject) return response({ error: 'Enter the subject taught by this subject teacher.' }, 400);
   if (role === 'parent' && body.linkedStudentAdmissionNumber) {
     const { data: linkedStudent } = await adminClient.from('profiles')
       .select('id')
@@ -93,6 +99,9 @@ Deno.serve(async (request) => {
     admission_number: role === 'student' ? admissionNumber : null,
     class_name: String(body.className || ''),
     class_ids: classIds,
+    teacher_type: role === 'teacher' ? teacherType : null,
+    teacher_subject: role === 'teacher' ? teacherSubject : '',
+    teacher_subjects: role === 'teacher' && teacherType === 'subject' && teacherSubject ? [teacherSubject] : [],
     linked_student_admission_number: role === 'parent' ? String(body.linkedStudentAdmissionNumber || '').trim().toUpperCase() : '',
   };
   const { error: insertError } = await adminClient.from('profiles').insert(profile);

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0C2B58" />
+    <title>Edu-Meet offline</title>
+    <style>
+      :root {
+        --navy: #0C2B58;
+        --surface: #F3F7FC;
+        --panel: #FFFFFF;
+        --muted: #718198;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: linear-gradient(180deg, #F3F7FC 0%, #E8F0F9 100%);
+        font-family: 'Segoe UI', sans-serif;
+        color: var(--navy);
+      }
+      .card {
+        width: min(420px, calc(100vw - 32px));
+        padding: 28px 24px 22px;
+        border: 1px solid rgba(12, 43, 88, 0.08);
+        border-radius: 18px;
+        background: var(--panel);
+        box-shadow: 0 16px 38px rgba(12, 43, 88, 0.08);
+        text-align: center;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 68px;
+        height: 68px;
+        margin-bottom: 12px;
+        border-radius: 50%;
+        background: rgba(12, 43, 88, 0.08);
+        font-size: 30px;
+      }
+      h1 { margin: 0 0 10px; font-size: 2rem; }
+      p { margin: 0; color: var(--muted); line-height: 1.6; }
+      .status {
+        margin-top: 18px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: rgba(97, 181, 27, 0.1);
+        color: #3f6e21;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="badge">📡</div>
+      <h1>Offline mode</h1>
+      <p>You are temporarily disconnected. Edu-Meet keeps your recently synced school data available so you can continue with cached records.</p>
+      <div class="status">Your changes will sync automatically once the connection returns.</div>
+    </main>
+  </body>
+</html>

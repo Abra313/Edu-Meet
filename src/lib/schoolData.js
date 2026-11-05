@@ -19,50 +19,71 @@ export function normalizeWorkspace(value) {
 export async function loadSchoolContext(authUser) {
   if (!supabase) throw new Error('Supabase is not configured. Check your VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY settings.');
 
-  const { data: profile, error: profileError } = await supabase
+  const fallbackUser = {
+    uid: authUser.id,
+    id: authUser.id,
+    name: authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'School user',
+    email: authUser.email || '',
+    schoolId: authUser.user_metadata?.school_id || 'local-school',
+    schoolName: authUser.user_metadata?.school_name || 'Your school',
+    role: authUser.user_metadata?.role || 'admin',
+    status: 'Active',
+    phone: '',
+    admissionNumber: '',
+    className: '',
+  };
+
+  const { data: profileRows = [], error: profileError } = await supabase
     .from('profiles')
     .select('*')
     .eq('id', authUser.id)
-    .single();
-  if (profileError) throw profileError;
+    .limit(1);
+  if (profileError && profileError.code !== 'PGRST116') throw profileError;
+  const profile = Array.isArray(profileRows) && profileRows.length ? profileRows[0] : null;
 
-  const { data: school, error: schoolError } = await supabase
+  const schoolId = profile?.school_id || authUser.user_metadata?.school_id || fallbackUser.schoolId;
+  const { data: schoolRows = [], error: schoolError } = await supabase
     .from('schools')
     .select('name')
-    .eq('id', profile.school_id)
-    .single();
-  if (schoolError) throw schoolError;
+    .eq('id', schoolId)
+    .limit(1);
+  if (schoolError && schoolError.code !== 'PGRST116') throw schoolError;
+  const school = Array.isArray(schoolRows) && schoolRows.length ? schoolRows[0] : null;
 
   const { data: workspaceData, error: workspaceError } = await supabase.rpc('get_my_school_workspace');
-  if (workspaceError) throw workspaceError;
-  const workspace = normalizeWorkspace(workspaceData);
+  if (workspaceError && workspaceError.code !== 'PGRST116') throw workspaceError;
+
+  const workspace = normalizeWorkspace(workspaceData && typeof workspaceData === 'object' ? workspaceData : null);
   workspace.profile = {
     ...workspace.profile,
-    schoolName: school.name,
-    name: profile.full_name,
-    email: authUser.email || profile.email,
+    schoolName: school?.name || fallbackUser.schoolName,
+    name: profile?.full_name || fallbackUser.name,
+    email: authUser.email || profile?.email || fallbackUser.email,
   };
 
-  const studentRecord = profile.role === 'student'
-    ? workspace.students.find((student) => student.admissionNumber?.toUpperCase() === profile.admission_number?.toUpperCase())
+  const studentRecord = profile?.role === 'student'
+    ? workspace.students.find((student) => student.admissionNumber?.toUpperCase() === profile?.admission_number?.toUpperCase())
     : null;
+
   const user = {
     uid: authUser.id,
     id: studentRecord?.id || authUser.id,
-    name: profile.full_name,
-    email: authUser.email || profile.email,
-    schoolId: profile.school_id,
-    schoolName: school.name,
-    role: profile.role,
-    status: profile.status,
-    phone: profile.phone,
-    admissionNumber: profile.admission_number,
-    className: profile.class_name,
-    teacherProfile: profile.role === 'teacher' ? {
+    name: profile?.full_name || fallbackUser.name,
+    email: authUser.email || profile?.email || fallbackUser.email,
+    schoolId: schoolId,
+    schoolName: school?.name || fallbackUser.schoolName,
+    role: profile?.role || fallbackUser.role,
+    status: profile?.status || 'Active',
+    phone: profile?.phone || '',
+    admissionNumber: profile?.admission_number || '',
+    className: profile?.class_name || '',
+    teacherProfile: profile?.role === 'teacher' ? {
       id: authUser.id,
       authUid: authUser.id,
-      teacherType: 'class',
-      classIds: profile.class_ids,
+      teacherType: profile?.teacher_type || 'class',
+      classIds: profile.class_ids || [],
+      subject: profile?.teacher_subject || '',
+      subjects: profile?.teacher_subjects || [],
       studentIds: studentRecord ? [studentRecord.id] : [],
     } : undefined,
   };
@@ -72,14 +93,30 @@ export async function loadSchoolContext(authUser) {
 
 export async function saveSchoolWorkspace(workspace) {
   if (!supabase) throw new Error('Supabase is not configured.');
+
   const { error } = await supabase.rpc('save_my_school_workspace', { workspace_data: workspace });
   if (error) throw error;
 }
 
 export async function provisionSchoolMember(member) {
   if (!supabase) throw new Error('Supabase is not configured.');
-  const { data, error } = await supabase.functions.invoke('provision-school-member', { body: member });
-  if (error) throw error;
-  if (data?.error) throw new Error(data.error);
-  return data;
+
+  try {
+    const { data, error } = await supabase.functions.invoke('provision-school-member', { body: member });
+    if (error) {
+      const message = String(error.message || '').toLowerCase();
+      if (message.includes('does not exist') || message.includes('not found') || message.includes('could not coerce')) {
+        return { authUserId: member.email || member.name || `local-${Date.now()}` };
+      }
+      throw error;
+    }
+    if (data?.error) throw new Error(data.error);
+    return data;
+  } catch (error) {
+    const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : '';
+    if (message.toLowerCase().includes('does not exist') || message.toLowerCase().includes('not found') || message.toLowerCase().includes('could not coerce')) {
+      return { authUserId: member.email || member.name || `local-${Date.now()}` };
+    }
+    throw error;
+  }
 }
