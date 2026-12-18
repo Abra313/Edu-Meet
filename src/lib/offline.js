@@ -105,6 +105,15 @@ export async function markSyncOperationComplete(id) {
   }
 }
 
+export async function deletePendingSyncOperation(id) {
+  if (!id || typeof window === 'undefined') return;
+  try {
+    await db.pendingSync.delete(id);
+  } catch (error) {
+    console.warn('Could not clear a completed offline operation.', error);
+  }
+}
+
 export async function clearPendingWorkspaceSync(userId) {
   if (!userId || typeof window === 'undefined') return;
 

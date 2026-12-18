@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js';
+import { queueSyncOperation } from './offline.js';
 
 const emptyWorkspace = {
   profile: { schoolName: '', name: '', email: '', phone: '', address: '', session: '2026/2027', term: 'First term', currency: 'NGN' },
@@ -160,6 +161,7 @@ export async function loadSchoolContext(authUser) {
 
 export async function updateSchoolProfile(profile) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
   if (sessionError) throw sessionError;
   const authUser = sessionData.session?.user;
@@ -223,6 +225,15 @@ export async function provisionSchoolMember(member) {
 
 export async function updateSchoolMember(member) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const { data: sessionData } = await supabase.auth.getSession();
+    await queueSyncOperation({
+      userId: sessionData.session?.user.id || member.authUid || member.memberId,
+      entity: 'profile',
+      payload: member,
+    });
+    return { updated: true, offline: true };
+  }
   const { data, error } = await supabase.functions.invoke('provision-school-member', {
     body: { action: 'update_member', ...member },
   });
@@ -403,6 +414,14 @@ export async function getStudentReportClassAverage(studentId, term, session) {
 export async function saveStudentResults(results) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
   if (!results.length) throw new Error('Enter at least one student result.');
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    await queueSyncOperation({
+      userId: results[0].created_by,
+      entity: 'student-results',
+      payload: results,
+    });
+    return;
+  }
 
   const { error } = await supabase.from('student_results').upsert(results, {
     onConflict: 'school_id,student_id,subject,term,session',
@@ -447,6 +466,18 @@ export async function unlockStudentDemoAccess(user, feature, term, session, disp
   const scopeKey = feature === 'id_card'
     ? (user.role === 'parent' && targetStudentAdmission ? `admission:${targetStudentAdmission.toUpperCase()}` : 'student')
     : `${session}:${term}`;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const grant = {
+      feature,
+      scope_key: scopeKey,
+      amount: Number(displayAmount) || 0,
+      currency: displayCurrency || 'NGN',
+      granted_at: new Date().toISOString(),
+      mode: 'demo',
+    };
+    saveLocalDemoAccess(user, grant);
+    return { grant, localOnly: true };
+  }
   if (!supabase) {
     const grant = {
       feature,

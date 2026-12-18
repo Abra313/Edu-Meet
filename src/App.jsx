@@ -7,7 +7,7 @@ import {
 import LandingPage from './LandingPage.jsx';
 import { supabase, supabaseConfigured } from './lib/supabase.js';
 import { loadSchoolContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listStudentDemoAccess, unlockStudentDemoAccess, SCHOOL_GALLERY_CATEGORIES } from './lib/schoolData.js';
-import { clearPendingWorkspaceSync, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
+import { clearPendingWorkspaceSync, deletePendingSyncOperation, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
 import { getBrowserInstallPrompt } from './lib/pwa.js';
 
 const KEYS = {
@@ -456,17 +456,39 @@ function App() {
     const syncPendingWorkspace = async () => {
       const pending = await getPendingSyncOperations(user.uid);
       const latestWorkspace = pending.filter((operation) => operation.entity === 'workspace').at(-1);
-      if (!latestWorkspace) return;
-
-      try {
-        await saveSchoolWorkspace(latestWorkspace.payload);
-        await clearPendingWorkspaceSync(user.uid);
-        if (active) setNotice('Your saved changes have synced to the database.');
-      } catch (error) {
-        if (!active) return;
-        const message = error instanceof Error ? error.message : 'Please try again when you are online.';
-        setNotice(`Could not sync your saved changes. ${message}`);
+      if (latestWorkspace) {
+        try {
+          await saveSchoolWorkspace(latestWorkspace.payload);
+          await clearPendingWorkspaceSync(user.uid);
+        } catch (error) {
+          if (!active) return;
+          const message = error instanceof Error ? error.message : 'Please try again when you are online.';
+          setNotice(`Could not sync your saved changes. ${message}`);
+          return;
+        }
       }
+
+      const resultOperations = pending.filter((operation) => operation.entity === 'student-results');
+      for (const operation of resultOperations) {
+        try {
+          await saveStudentResults(operation.payload);
+          await deletePendingSyncOperation(operation.id);
+        } catch (error) {
+          if (active) setNotice(`Could not sync offline student results. ${error instanceof Error ? error.message : 'Please try again.'}`);
+          return;
+        }
+      }
+      const profileOperations = pending.filter((operation) => operation.entity === 'profile');
+      for (const operation of profileOperations) {
+        try {
+          await updateSchoolMember(operation.payload);
+          await deletePendingSyncOperation(operation.id);
+        } catch (error) {
+          if (active) setNotice(`Could not sync offline profile changes. ${error instanceof Error ? error.message : 'Please try again.'}`);
+          return;
+        }
+      }
+      if (active && (latestWorkspace || resultOperations.length || profileOperations.length)) setNotice('Your offline changes have synced to the database.');
     };
 
     syncPendingWorkspace();
@@ -563,6 +585,7 @@ function App() {
         const context = await loadSchoolContext(data.user);
         setWorkspace(context.workspace);
         setUser(context.user);
+        await persistLocalWorkspace(context.user, context.workspace);
         return;
       }
       if (loginType === 'student') {
@@ -590,6 +613,7 @@ function App() {
         const context = await loadSchoolContext(sessionData.user);
         setWorkspace(context.workspace);
         setUser(context.user);
+        await persistLocalWorkspace(context.user, context.workspace);
         return;
       }
       const email = String(form.get('email') || '').trim().toLowerCase();
@@ -603,6 +627,7 @@ function App() {
       const context = await loadSchoolContext(data.user);
       setWorkspace(context.workspace);
       setUser(context.user);
+      await persistLocalWorkspace(context.user, context.workspace);
     } catch (error) {
       const message = error && typeof error === 'object' && 'message' in error
         ? String(error.message)
@@ -1084,6 +1109,7 @@ function App() {
       <main className="main-area">
         <header className="topbar"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMobileNavOpen(true)}><Menu size={20} /></button><div className="breadcrumb">{schoolName}<span>/</span><strong>{NAVIGATION.find((item) => item.id === activePage)?.label || 'Home'}</strong></div><div className="top-actions"><span className="today-label">{new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</span><button className="icon-button notification-button" aria-label={`${unreadNotificationCount} unread notifications`} onClick={() => navigate('updates')}>{unreadNotificationCount > 0 && <span className="notification-count">{unreadNotificationCount}</span>}<Bell size={18} />{unreadNotificationCount > 0 && <i />}</button><span className="top-avatar">{user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : user.name?.slice(0, 1) || 'E'}</span></div></header>
         <div className="page-scroll"><div className="page-content">
+          {!onlineState && <div className="offline-status-banner" role="status"><span><i /> Offline mode</span><small>Cached school records remain available. Pending changes will sync automatically.</small></div>}
           {notice && <div className="notice-banner"><Check size={16} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
           {activePage === 'home' && <HomePage user={user} workspace={workspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} onStudentIdCard={openStudentIdCard} onParentIdCard={openParentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={studentDemoGrants} demoAccessLocalOnly={studentDemoLocalOnly} demoAccessBusy={studentDemoBusy === 'id_card'} />}
           {activePage === 'calendar' && <CalendarPage user={user} events={workspace.events} onAdd={() => setModal('event')} />}
