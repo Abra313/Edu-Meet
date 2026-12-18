@@ -11,6 +11,7 @@ const features = [
   { icon: ClipboardCheck, title: 'Attendance tracking', text: 'Record daily attendance and stay on top of student participation throughout the school day.' },
   { icon: GraduationCap, title: 'Academic performance', text: 'Schedule assessments and organize academic information to support informed decisions.' },
   { icon: CalendarDays, title: 'Timetables & classes', text: 'Plan class periods, subjects, and teacher responsibilities in one organized workspace.' },
+  { icon: MonitorSmartphone, title: 'Computer-based exams', text: 'Teachers can prepare multiple-choice CBT exams, while students take them online and administrators monitor results.' },
   { icon: CircleDollarSign, title: 'Fees & payments', text: 'Record fee activity and review payments entered by authorized school staff.' },
 ];
 
@@ -24,17 +25,22 @@ const audiences = [
 const questions = [
   ['What is Edu-Meet?', 'Edu-Meet is a school management platform designed to help schools organize administration, student records, attendance, academic activities, and related operations.'],
   ['Who can use Edu-Meet?', 'School owners, administrators, teachers, students, and parents can use Edu-Meet where their roles and features are enabled.'],
-  ['Can multiple schools register?', 'School registration is available in this web preview. Separate school environments and shared multi-device data are still being developed.'],
+  ['Can multiple schools register?', 'Yes. Each registered school has its own workspace, school code, and public school page.'],
   ['Can teachers and parents have separate accounts?', 'Yes. The current preview supports role-based accounts for teachers and parents, with access to the information relevant to each role.'],
   ['Can I access Edu-Meet on my phone?', 'The project includes a mobile app built with React Native and Expo. Availability depends on the current release and supported features.'],
-  ['How do I register my school?', 'Choose “Register Your School” and follow the school owner account setup. This browser preview stores records on this device.'],
+  ['How do I register my school?', 'Choose “Register Your School”, enter your school name and a unique school code, then complete the owner account setup.'],
 ];
 
-export default function LandingPage({ onLogin, onRegister }) {
+export default function LandingPage({ onLogin, onRegister, publicSchool, publicSchoolError, publicGalleryError, publicSchoolLoading, onRetrySchoolLoad }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = () => setMenuOpen(false);
   const register = () => { closeMenu(); onRegister(); };
   const login = () => { closeMenu(); onLogin(); };
+
+  if (new URLSearchParams(window.location.search).has('school_code')) {
+    if (publicSchool) return <SchoolLandingPage school={publicSchool} onLogin={login} galleryError={publicGalleryError} />;
+    return <main className="school-public-page"><a className="landing-brand" href="/"><img src="/edu-meet-logo.png" alt="" /><span>Edu-Meet</span></a><section><span className="landing-kicker">SCHOOL COMMUNITY</span><h1>{publicSchoolLoading ? 'Loading school page…' : 'School page unavailable'}</h1><p>{publicSchoolError || 'Please try again in a moment.'}</p>{!publicSchoolLoading && <button className="landing-cta" onClick={onRetrySchoolLoad}>Retry loading<ArrowRight size={17} /></button>}<a className="landing-secondary" href="/">Visit Edu-Meet</a></section></main>;
+  }
 
   return <div className="landing-page">
     <header className="landing-header">
@@ -73,13 +79,21 @@ export default function LandingPage({ onLogin, onRegister }) {
         <div className="problem-copy"><p>Paper records, scattered spreadsheets, and disconnected communication can waste time and make it difficult to keep information organized.</p><p>Edu-Meet helps schools bring essential operations together in one system.</p><div className="problem-points"><span><b>01</b><strong>Reduce paperwork</strong><small>Keep student and academic records organized digitally.</small></span><span><b>02</b><strong>Improve efficiency</strong><small>Make everyday administrative tasks easier to manage.</small></span><span><b>03</b><strong>Stay informed</strong><small>Give authorized users access to relevant school information.</small></span><span><b>04</b><strong>Support better decisions</strong><small>Use organized records to understand attendance and progress.</small></span></div></div>
       </section>
 
-      <section className="landing-features" id="features"><div className="section-shell"><div className="section-heading"><span className="section-index">02 / THE PLATFORM</span><h2>Everything your school needs,<br /><span>in one place.</span></h2><p>Bring the everyday work of running a school into one organized workspace.</p></div><div className="feature-grid">{features.map(({ icon: Icon, title, text }, index) => <article className="feature-item" key={title}><span className={`feature-icon feature-tone-${index % 4}`}><Icon size={20} /></span><span className="feature-number">0{index + 1}</span><h3>{title}</h3><p>{text}</p></article>)}<article className="feature-item"><span className="feature-icon feature-tone-1"><Users size={20} /></span><span className="feature-number">07</span><h3>Parent & student access</h3><p>Give families and students a dedicated view of permitted academic information and school updates.</p></article></div><div className="feature-footnote"><ShieldCheck size={17} /><span><strong>School data privacy</strong> Access controls are designed to keep school information available to authorized users. Multi-school data separation is under development in this preview.</span></div></div></section>
+      <section className="landing-features" id="features"><div className="section-shell"><div className="section-heading"><span className="section-index">02 / THE PLATFORM</span><h2>Everything your school needs,<br /><span>in one place.</span></h2><p>Bring the everyday work of running a school into one organized workspace.</p></div><div className="feature-grid">{features.map(({ icon: Icon, title, text }, index) => <article className="feature-item" key={title}><span className={`feature-icon feature-tone-${index % 4}`}><Icon size={20} /></span><span className="feature-number">0{index + 1}</span><h3>{title}</h3><p>{text}</p></article>)}<article className="feature-item"><span className="feature-icon feature-tone-1"><Users size={20} /></span><span className="feature-number">08</span><h3>Parent & student access</h3><p>Parents can follow each of their linked children from one account, with role-based access to school information.</p></article></div><div className="feature-footnote"><ShieldCheck size={17} /><span><strong>School data privacy</strong> Each school has a separate workspace, and role-based access limits which records each member can view or update.</span></div></div></section>
 
       <section className="landing-steps section-shell" id="how-it-works"><div className="section-heading"><span className="section-index">03 / GETTING STARTED</span><h2>Get your school started<br />in three simple steps.</h2></div><div className="steps-grid"><article><span>01</span><div><h3>Register your school</h3><p>Create your school's account and provide the required school information.</p></div><ArrowRight size={19} /></article><article><span>02</span><div><h3>Set up your school environment</h3><p>Configure classes, invite authorized staff, add students, and organize your school's records.</p></div><ArrowRight size={19} /></article><article><span>03</span><div><h3>Manage your school with ease</h3><p>Access the tools available to your role and manage daily school activities in one place.</p></div><ArrowRight size={19} /></article></div></section>
 
       <section className="landing-community" id="community"><div className="community-image"><img src="/onboarding-classroom.png" alt="A teacher supporting students as they work together in class" /><span>LEARNING IS A TEAM EFFORT</span></div><div className="community-content"><span className="section-index">04 / ONE SCHOOL COMMUNITY</span><h2>Built for every member<br />of the school community.</h2><p>Give every person a clearer view of the information that matters to them.</p><div className="audience-list">{audiences.map(({ icon: Icon, title, text }) => <article key={title}><span><Icon size={17} /></span><div><h3>{title}</h3><p>{text}</p></div><ChevronDown size={15} /></article>)}</div></div></section>
 
-      <section className="landing-access section-shell"><div className="access-copy"><span className="section-index">05 / ACCESS WHEN YOU NEED IT</span><h2>Your school,<br /><span>more accessible.</span></h2><p>Edu-Meet is designed around convenient access to school information through a modern digital experience.</p><div className="access-platforms"><span><MonitorSmartphone size={18} /><b>Mobile experience</b><small>Access school tools on supported mobile devices.</small></span><span><BookOpen size={18} /><b>Web & desktop</b><small>Manage school work from a larger screen.</small></span></div><small className="store-note">Store links search for Edu-Meet. Availability depends on your region and the current release.</small></div><div className="access-photo"><img src="/onboarding-welcome.png" alt="Students walking together on their way to school" /><div className="store-buttons"><a href="https://play.google.com/store/search?q=Edu-Meet&c=apps" target="_blank" rel="noreferrer" aria-label="Find Edu-Meet on Google Play"><img src="/google-play-badge.png" alt="Get it on Google Play" /></a><a href="https://apps.apple.com/us/search?term=Edu-Meet" target="_blank" rel="noreferrer" aria-label="Find Edu-Meet on the App Store"><img src="/app-store-badge.svg" alt="Download on the App Store" /></a></div></div></section>
+      <section className="landing-access section-shell"><div className="access-copy"><span className="section-index">05 / ACCESS WHEN YOU NEED IT</span><h2>Your school,<br /><span>more accessible.</span></h2><p>Edu-Meet is designed around convenient access to school information through a modern digital experience.</p><div className="access-platforms"><span><MonitorSmartphone size={18} /><b>Mobile experience</b><small>Access school tools on supported mobile devices.</small></span><span><BookOpen size={18} /><b>Web & desktop</b><small>Manage school work from a larger screen.</small></span></div></div><div className="access-photo"><img src="/onboarding-welcome.png" alt="Students walking together on their way to school" /></div></section>
+
+      <section className="landing-partnerships section-shell" aria-labelledby="partnership-title">
+        <div className="section-heading"><span className="section-index">PARTNERSHIP</span><h2 id="partnership-title">Trusted partners.</h2></div>
+        <div className="partner-logo-grid">
+          <article><img src="/skill-up-hub-logo.jpeg" alt="Skill Up Hub" /></article>
+          <article><img src="/ejire-tech-logo.jpeg" alt="Ejire Tech" /></article>
+        </div>
+      </section>
 
       <section className="landing-why"><div className="section-shell why-inner"><div><span className="section-index">06 / WHY EDU-MEET</span><h2>A better way<br />to run a school.</h2></div><div className="why-list"><p><Check size={16} /><span><strong>One connected platform</strong> Bring essential school management activities together.</span></p><p><Check size={16} /><span><strong>Role-based access</strong> Give users access appropriate to their school role.</span></p><p><Check size={16} /><span><strong>Convenient access</strong> A connected experience across supported devices.</span></p><p><Check size={16} /><span><strong>Room to grow</strong> Support your school's evolving academic and administrative needs.</span></p></div></div></section>
 
@@ -90,4 +104,40 @@ export default function LandingPage({ onLogin, onRegister }) {
 
     <footer className="landing-footer" id="footer"><div className="footer-main"><div className="footer-brand"><a href="#home"><img src="/edu-meet-logo.png" alt="Edu-Meet" /></a><p>Manage Your School.<br />Simplify Everything.</p></div><div className="footer-links"><strong>Explore</strong><a href="#about">About Us</a><a href="#features">Features</a><a href="#contact">Contact</a></div><div className="footer-links"><strong>Get started</strong><button onClick={register}>Register Your School</button><button onClick={login}>Log In</button><a href="#contact">Help Center</a></div><div className="footer-contact"><strong>Contact</strong><span>Contact details coming soon</span><span>Follow Edu-Meet for updates</span></div></div><div className="footer-bottom"><span>© 2026 Edu-Meet. All rights reserved.</span><span>School operations, made simpler.</span><a href="#home">Back to top ↑</a></div></footer>
   </div>;
+}
+
+function SchoolLandingPage({ school, onLogin, galleryError }) {
+  const [selectedCategory, setSelectedCategory] = useState('All photos');
+  const categories = [...new Set((school.gallery || []).map((photo) => photo.category))];
+  const gallery = selectedCategory === 'All photos'
+    ? school.gallery || []
+    : (school.gallery || []).filter((photo) => photo.category === selectedCategory);
+  return <main className="school-public-page">
+    <header className="school-public-header">
+      <a className="school-public-brand" href="/" aria-label="Edu-Meet home">
+        {school.logo_url ? <img src={school.logo_url} alt="" /> : <span>{school.name?.charAt(0)?.toUpperCase() || 'S'}</span>}
+        <strong>{school.name}</strong>
+      </a>
+      <nav className="school-public-nav" aria-label="School page navigation"><a href="#about-school">About</a>{school.gallery?.length > 0 && <a href="#school-gallery">Gallery</a>}<a href="#contact-school">Contact</a></nav>
+      <button className="landing-login" onClick={onLogin}>School portal login<ArrowRight size={15} /></button>
+    </header>
+    <section className="school-public-hero">
+      <span className="landing-kicker"><i /> OFFICIAL SCHOOL PAGE</span>
+      <h1>{school.name}</h1>
+      {school.motto && <p className="school-public-motto">{school.motto}</p>}
+      <p>Welcome to our school community. Access school updates, learning information, and family services through our Edu-Meet school portal.</p>
+      <div className="school-public-actions"><button className="landing-cta" onClick={onLogin}>Go to school portal<ArrowRight size={17} /></button><span>School code <strong>{school.school_code}</strong></span></div>
+      {galleryError && <p className="school-gallery-error" role="status">{galleryError}</p>}
+    </section>
+    <section className="school-public-details" id="about-school">
+      <article><span>OUR SCHOOL</span><h2>Learning, community, and connection.</h2><p>Edu-Meet helps our school keep essential information organized and accessible to authorized students, parents, and staff.</p></article>
+      <article id="contact-school"><span>CONTACT</span><h2>Get in touch</h2><p>{school.address || 'Contact the school office for location details.'}</p>{school.phone && <p>{school.phone}</p>}{school.website && <p><a href={school.website.startsWith('http') ? school.website : `https://${school.website}`} target="_blank" rel="noreferrer">{school.website}</a></p>}</article>
+    </section>
+    {school.gallery?.length > 0 && <section className="school-gallery" id="school-gallery">
+      <div className="school-gallery-heading"><span>OUR SCHOOL IN PICTURES</span><h2>School gallery</h2><p>Explore moments and spaces from our school community.</p></div>
+      <div className="school-gallery-categories" role="tablist" aria-label="Filter school photos"><button role="tab" aria-selected={selectedCategory === 'All photos'} className={selectedCategory === 'All photos' ? 'selected' : ''} onClick={() => setSelectedCategory('All photos')}>All photos</button>{categories.map((category) => <button key={category} role="tab" aria-selected={selectedCategory === category} className={selectedCategory === category ? 'selected' : ''} onClick={() => setSelectedCategory(category)}>{category}</button>)}</div>
+      <div className="school-gallery-grid">{gallery.map((photo) => <figure key={photo.id}><a href={photo.publicUrl} target="_blank" rel="noreferrer"><img src={photo.publicUrl} alt={photo.caption || `${photo.category} at ${school.name}`} loading="lazy" /></a><figcaption><strong>{photo.category}</strong>{photo.caption && <span>{photo.caption}</span>}</figcaption></figure>)}</div>
+    </section>}
+    <footer className="school-public-footer"><span>{school.name} · {school.school_code}</span><a href="/">Powered by Edu-Meet</a></footer>
+  </main>;
 }
