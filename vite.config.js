@@ -23,6 +23,9 @@ export default defineConfig({
         ],
       },
       workbox: {
+        cleanupOutdatedCaches: true,
+        skipWaiting: true,
+        clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,svg,png,jpg,ico,woff2}'],
         navigateFallback: 'offline.html',
         navigateFallbackDenylist: [/\/api\//, /\/supabase\//],

@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Activity, ArrowLeft, ArrowRight, Bell, BookOpen, CalendarDays, Check, ChevronDown,
   CircleHelp, ClipboardCheck, Coins, CreditCard, GraduationCap, LayoutDashboard, LogOut, Menu, Plus,
-  Printer, School, Search, Settings, Shield, Users, X,
+  Eye, EyeOff, Printer, School, Search, Settings, Shield, Trash2, Users, X,
 } from 'lucide-react';
 import LandingPage from './LandingPage.jsx';
 import { supabase, supabaseConfigured } from './lib/supabase.js';
-import { loadSchoolContext, normalizeWorkspace, saveSchoolWorkspace, provisionSchoolMember, resetStudentPassword } from './lib/schoolData.js';
+import { loadSchoolContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listStudentDemoAccess, unlockStudentDemoAccess, SCHOOL_GALLERY_CATEGORIES } from './lib/schoolData.js';
 import { clearPendingWorkspaceSync, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
 import { getBrowserInstallPrompt } from './lib/pwa.js';
 
@@ -34,18 +34,23 @@ const COMMON_SUBJECTS = [
   'Mathematics', 'Physical and Health Education', 'Physics', 'Religious Studies',
   'Social Studies', 'Literature in English',
 ];
+const WEEK_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const TIMETABLE_PERIOD_TYPES = ['Lesson', 'Assembly', 'Break', 'Short break', 'Reading period', 'Closing time', 'Other'];
 const EMPTY_WORKSPACE = {
   profile: { schoolName: '', name: '', email: '', phone: '', address: '', session: '2026/2027', term: 'First term', currency: 'NGN' },
-  students: [], staff: [], classes: [], attendance: [], classTimetable: [], scheduledAssessments: [],
+  students: [], staff: [], classes: [], attendance: [], classTimetable: [], scheduledAssessments: [], cbtExams: [], cbtAttempts: [],
   announcements: [], events: [], payments: [], feeCharges: [],
 };
 const NAVIGATION = [
   { id: 'home', label: 'Home', icon: LayoutDashboard },
+  { id: 'calendar', label: 'Calendar', icon: CalendarDays },
   { id: 'people', label: 'People', icon: Users },
   { id: 'classes', label: 'Classes', icon: BookOpen },
   { id: 'attendance', label: 'Attendance', icon: ClipboardCheck },
   { id: 'schedule', label: 'Timetable', icon: CalendarDays },
-  { id: 'updates', label: 'Announcements', icon: Bell },
+  { id: 'results', label: 'Results', icon: ClipboardCheck },
+  { id: 'cbt', label: 'CBT exams', icon: ClipboardCheck },
+  { id: 'updates', label: 'Notifications', icon: Bell },
   { id: 'finance', label: 'Finance', icon: Coins },
   { id: 'reports', label: 'Reports', icon: Activity },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -77,11 +82,44 @@ async function verifyPassword(password, saved) {
   return candidate.hash === saved.hash;
 }
 const classLabel = (record) => [record.name, record.track, record.arm].filter(Boolean).join(' ');
+const schoolDisplayName = (workspace, user = null) => {
+  const candidates = [
+    workspace?.profile?.schoolName,
+    user?.schoolName,
+  ];
+  const name = candidates.find((value) => String(value || '').trim()
+    && !['Your school', 'School name', 'SCHOOL', 'School'].includes(String(value).trim()));
+  return String(name || 'School').trim();
+};
 const money = (amount, currency = 'NGN') => {
   try { return new Intl.NumberFormat('en', { style: 'currency', currency, maximumFractionDigits: 0 }).format(Number(amount) || 0); }
   catch { return `${currency} ${(Number(amount) || 0).toLocaleString()}`; }
 };
 const formattedDate = (date) => date ? new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : 'No date set';
+const formattedTime = (timestamp) => timestamp ? new Date(timestamp).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '”';
+const resultAccessScopeKey = (term, session) => `${session}:${term}`;
+const gradeForPercentage = (percentage) => percentage >= 70 ? 'A' : percentage >= 60 ? 'B' : percentage >= 50 ? 'C' : percentage >= 45 ? 'D' : percentage >= 40 ? 'E' : 'F';
+const gradeDescription = (percentage) => ({ A: 'Excellent', B: 'Very good', C: 'Good', D: 'Pass', E: 'Fair', F: 'Fail' })[gradeForPercentage(percentage)];
+const ratingLabel = (rating) => ({ 1: 'Poor', 2: 'Fair', 3: 'Good', 4: 'Very good', 5: 'Excellent' })[Number(rating)] || '”';
+const resultPercentage = (result) => (Number(result.ca_score) + Number(result.exam_score)) / (Number(result.ca_max) + Number(result.exam_max)) * 100;
+const ordinal = (number) => {
+  const suffix = number % 100 >= 11 && number % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' })[number % 10] || 'th';
+  return `${number}${suffix}`;
+};
+function printPage(mode) {
+  const cleanup = () => document.body.classList.remove(mode);
+  document.body.classList.add(mode);
+  window.addEventListener('afterprint', cleanup, { once: true });
+  window.print();
+}
+function visibleAnnouncementsForRole(announcements, role) {
+  if (role === 'admin' || role === 'super-admin') return announcements;
+  const audienceWord = { teacher: 'teacher', student: 'student', parent: 'parent' }[role];
+  return announcements.filter((item) => {
+    const audience = String(item.audience || 'Whole school').toLowerCase();
+    return audience.includes('whole school') || audience.includes('all') || audience.includes(audienceWord || '');
+  });
+}
 
 function loadAccounts() {
   const accounts = readJson(KEYS.accounts, []);
@@ -117,6 +155,7 @@ function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [activePage, setActivePage] = useState('home');
   const [authMode, setAuthMode] = useState('signIn');
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
   const [showAuth, setShowAuth] = useState(false);
   const [loginType, setLoginType] = useState('staff');
   const [authError, setAuthError] = useState('');
@@ -126,16 +165,134 @@ function App() {
   const [resendBusy, setResendBusy] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [modal, setModal] = useState('');
-  const [passwordResetStudent, setPasswordResetStudent] = useState(null);
+  const [timetableModalDay, setTimetableModalDay] = useState('Monday');
   const [generatedIdCard, setGeneratedIdCard] = useState(null);
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState('');
+  const [notificationStates, setNotificationStates] = useState({});
+  const [notificationBusy, setNotificationBusy] = useState({});
+  const [studentDemoGrants, setStudentDemoGrants] = useState([]);
+  const [studentDemoLocalOnly, setStudentDemoLocalOnly] = useState(false);
+  const [studentDemoLoading, setStudentDemoLoading] = useState(false);
+  const [studentDemoBusy, setStudentDemoBusy] = useState('');
   const [onlineState, setOnlineState] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [installPrompt, setInstallPrompt] = useState(null);
+  const [publicSchool, setPublicSchool] = useState(null);
+  const [publicSchoolError, setPublicSchoolError] = useState('');
+  const [publicGalleryError, setPublicGalleryError] = useState('');
+  const [publicSchoolLoading, setPublicSchoolLoading] = useState(false);
+  const [publicSchoolReload, setPublicSchoolReload] = useState(0);
+
+  useEffect(() => {
+    const schoolCode = new URLSearchParams(window.location.search).get('school_code');
+    if (!schoolCode) return undefined;
+    if (!supabase) {
+      setPublicSchoolError('This school page cannot load because the school directory is not configured.');
+      return undefined;
+    }
+
+    let active = true;
+    setPublicSchool(null);
+    setPublicSchoolError('');
+    setPublicGalleryError('');
+    setPublicSchoolLoading(true);
+    const loadPublicSchool = async () => {
+      try {
+        const { data: school, error } = await supabase.from('schools')
+          .select('id, name, slug, school_code, phone, address, logo_url, website, motto')
+          .eq('school_code', schoolCode.toUpperCase())
+          .eq('status', 'active')
+          .maybeSingle();
+        if (error) throw error;
+        if (!school) {
+          setPublicSchoolError('We could not find a school page for that code.');
+          return;
+        }
+
+        if (active) setPublicSchool({ ...school, gallery: [] });
+        try {
+          const { data: photos, error: galleryError } = await supabase.from('school_gallery')
+            .select('id, storage_path, category, caption, created_at')
+            .eq('school_id', school.id)
+            .order('created_at', { ascending: false });
+          if (galleryError) {
+            if (galleryError.code === 'PGRST205' || galleryError.code === '42P01') {
+              throw new Error('The school gallery database table is missing. Apply the pending gallery database migration, then reload this page.');
+            }
+            throw new Error(galleryError.message || 'The school gallery could not be loaded.');
+          }
+          const gallery = (photos || []).map((photo) => ({
+            ...photo,
+            publicUrl: supabase.storage.from('school-gallery').getPublicUrl(photo.storage_path).data.publicUrl,
+          }));
+          if (active) setPublicSchool((current) => current?.id === school.id ? { ...current, gallery } : current);
+        } catch (error) {
+          if (active) setPublicGalleryError(error instanceof Error ? error.message : error?.message || 'The school gallery could not be loaded.');
+        }
+      } catch (error) {
+        if (active) setPublicSchoolError(error instanceof Error ? error.message : error?.message || 'The school page could not be loaded.');
+      } finally {
+        if (active) setPublicSchoolLoading(false);
+      }
+    };
+    loadPublicSchool();
+    return () => { active = false; };
+  }, [publicSchoolReload]);
+
+  useEffect(() => {
+    if (!supabase) return undefined;
+    const { data: subscription } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecovery(true);
+        setAuthMode('resetPassword');
+        setShowAuth(true);
+        setAuthError('');
+        setAuthNotice('Choose a new password for your account.');
+      }
+    });
+    return () => subscription.subscription.unsubscribe();
+  }, []);
 
   useEffect(() => {
     setAccountsState(loadAccounts());
   }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setNotificationStates({});
+      return undefined;
+    }
+    let active = true;
+    listNotificationStates(user)
+      .then(({ states }) => {
+        if (active) setNotificationStates(states);
+      })
+      .catch((error) => { if (active) setNotice(`Could not load notifications. ${error instanceof Error ? error.message : 'Please try again.'}`); });
+    return () => { active = false; };
+  }, [user?.uid, user?.schoolId]);
+
+  useEffect(() => {
+    if (!user || user.role !== 'student') {
+      setStudentDemoGrants([]);
+      setStudentDemoLocalOnly(false);
+      setStudentDemoLoading(false);
+      return undefined;
+    }
+    let active = true;
+    setStudentDemoLoading(true);
+    listStudentDemoAccess(user)
+      .then(({ grants, localOnly }) => {
+        if (active) {
+          setStudentDemoGrants(grants);
+          setStudentDemoLocalOnly(localOnly);
+        }
+      })
+      .catch((error) => {
+        if (active) setNotice(`Could not load student access status. ${error instanceof Error ? error.message : 'Please try again.'}`);
+      })
+      .finally(() => { if (active) setStudentDemoLoading(false); });
+    return () => { active = false; };
+  }, [user?.uid, user?.schoolId, user?.role]);
 
   useEffect(() => {
     const updateConnection = () => setOnlineState(navigator.onLine);
@@ -232,6 +389,44 @@ function App() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (!user?.schoolId || !supabase) return undefined;
+    const schoolId = user.schoolId;
+    const refreshSchoolProfile = async () => {
+      // Re-read the authoritative school row on every startup and school update.
+      // A stale workspace or user metadata must never override this value.
+      const { data: school, error } = await supabase
+        .from('schools')
+        .select('name, school_code, phone, address, logo_url, motto')
+        .eq('id', schoolId)
+        .maybeSingle();
+      if (error || !school) return;
+      setWorkspace((current) => ({
+        ...current,
+        profile: {
+          ...current.profile,
+          schoolName: school.name || current.profile.schoolName,
+          schoolCode: school.school_code || current.profile.schoolCode,
+          phone: school.phone || current.profile.phone,
+          address: school.address || current.profile.address,
+          logoDataUri: school.logo_url || current.profile.logoDataUri,
+          reportCardMotto: school.motto || current.profile.reportCardMotto,
+        },
+      }));
+      setUser((current) => current ? { ...current, schoolName: school.name || current.schoolName } : current);
+    };
+    refreshSchoolProfile();
+    const channel = supabase
+      .channel(`school-profile-${schoolId}`)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'schools', filter: `id=eq.${schoolId}` }, refreshSchoolProfile)
+      .subscribe();
+    const pollingId = window.setInterval(refreshSchoolProfile, 30000);
+    return () => {
+      window.clearInterval(pollingId);
+      supabase.removeChannel(channel);
+    };
+  }, [user?.schoolId]);
+
   const persistWorkspace = async (updated) => {
     let localPersistenceError = null;
     if (user) {
@@ -286,6 +481,7 @@ function App() {
     setAuthMode('signIn');
     setShowAuth(false);
     setAuthError('');
+    setPasswordRecovery(false);
   };
 
   const handleAuth = async (event) => {
@@ -293,20 +489,55 @@ function App() {
     setAuthError('');
     setAuthNotice('');
     if (!supabase || !supabaseConfigured) {
-      setAuthError('Supabase is not configured. Check your environment settings and restart the app.');
+      setAuthError('Secure account storage is not configured. Check the environment settings and restart the app.');
       return;
     }
     const form = new FormData(event.currentTarget);
     const password = String(form.get('password') || '');
+    if (authMode === 'forgotPassword') {
+      const email = String(form.get('email') || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setAuthError('Enter a valid email address.'); return; }
+      setAuthBusy(true);
+      try {
+        const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/` });
+        if (error) throw error;
+        setAuthNotice('If an account exists for that email, a password reset link has been sent.');
+      } catch (error) {
+        setAuthError(error instanceof Error ? error.message : 'Could not request a password reset.');
+      } finally { setAuthBusy(false); }
+      return;
+    }
     if (password.length < 8) { setAuthError('Your password must be at least 8 characters.'); return; }
+    if (authMode === 'resetPassword') {
+      const confirmPassword = String(form.get('confirmPassword') || '');
+      if (password !== confirmPassword) { setAuthError('The passwords do not match.'); return; }
+      setAuthBusy(true);
+      try {
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) throw error;
+        const { error: signOutError } = await supabase.auth.signOut();
+        if (signOutError) throw signOutError;
+        setUser(null);
+        setPasswordRecovery(false);
+        setAuthMode('signIn');
+        setAuthNotice('Your password has been updated. Sign in with your new password.');
+      } catch (error) {
+        setAuthError(error instanceof Error ? error.message : 'Could not update your password.');
+      } finally { setAuthBusy(false); }
+      return;
+    }
     setAuthBusy(true);
     try {
       const defaultRoleAssignment = loginType === 'student' ? 'student' : 'admin';
       if (authMode === 'signUp') {
         const name = String(form.get('name') || '').trim();
         const email = String(form.get('email') || '').trim().toLowerCase();
+        const schoolName = String(form.get('schoolName') || '').trim();
+        const schoolCode = String(form.get('schoolCode') || '').trim().toUpperCase();
         const confirmPassword = String(form.get('confirmPassword') || '');
         if (!name) throw new Error('Enter your full name.');
+        if (!schoolName) throw new Error('Enter your school name.');
+        if (!/^[A-Z0-9]{2,8}\/\d{4}\/\d{4}$/.test(schoolCode)) throw new Error('School code must use the format EJS/2000/0001.');
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address.');
         if (password !== confirmPassword) throw new Error('The passwords do not match.');
         setPendingConfirmationEmail('');
@@ -315,14 +546,14 @@ function App() {
           password,
           options: {
             emailRedirectTo: `${window.location.origin}/`,
-            data: { signup_type: 'school_owner', full_name: name, school_name: 'Your school' },
+            data: { signup_type: 'school_owner', full_name: name, school_name: schoolName, school_code: schoolCode },
           },
         });
         if (error) throw error;
-        if (!data.user) throw new Error('Supabase did not return the new account. Please try again.');
+        if (!data.user) throw new Error('The new account was not created. Please try again.');
         if (!data.session) {
           setPendingConfirmationEmail(email);
-          setAuthNotice('Your account was created. Supabase was asked to send a confirmation email. Check your inbox and spam folder; if it does not arrive, use the resend option below.');
+          setAuthNotice('Your account was created. A confirmation email was requested. Check your inbox and spam folder; if it does not arrive, use the resend option below.');
           return;
         }
         const roleAssignments = readJson(KEYS.roles, {});
@@ -406,9 +637,13 @@ function App() {
       NAVIGATION[0],
       { id: 'access', label: 'Account access', icon: Shield },
     ];
-    if (user.role === 'teacher') return NAVIGATION.filter((item) => ['home', 'people', 'attendance', 'schedule', 'updates'].includes(item.id));
-    if (user.role === 'student') return NAVIGATION.filter((item) => ['home', 'schedule', 'attendance', 'updates'].includes(item.id));
-    return NAVIGATION.filter((item) => ['home', 'updates', 'attendance'].includes(item.id));
+    if (user.role === 'teacher') {
+      const teacherType = user.teacherProfile?.teacherType;
+      return NAVIGATION.filter((item) => ['home', 'calendar', 'people', 'attendance', 'schedule', 'results', 'cbt', 'updates', 'settings'].includes(item.id)
+        && (item.id !== 'results' || teacherType === 'class'));
+    }
+    if (user.role === 'student') return NAVIGATION.filter((item) => ['home', 'calendar', 'schedule', 'results', 'attendance', 'cbt', 'updates', 'settings'].includes(item.id));
+    return NAVIGATION.filter((item) => ['home', 'calendar', 'results', 'updates', 'attendance', 'settings'].includes(item.id));
   }, [user]);
 
   const navigate = (page) => {
@@ -417,15 +652,86 @@ function App() {
     setQuery('');
   };
 
+  const requestDemoAccess = async (feature, targetTerm = workspace.profile.term, targetSession = workspace.profile.session, targetStudentAdmission = '') => {
+    if (studentDemoBusy) return false;
+    const configuredPrice = feature === 'id_card'
+      ? Number(workspace.profile.idCardPrice || 0)
+      : Number(workspace.profile.resultAccessPrice || 0);
+    if (!Number.isFinite(configuredPrice) || configuredPrice < 0) {
+      setNotice('The school has an invalid access price. Please contact the administrator.');
+      return false;
+    }
+    if (configuredPrice === 0) return true;
+    const scopeKey = feature === 'id_card'
+      ? (user.role === 'parent' && targetStudentAdmission ? `admission:${targetStudentAdmission.toUpperCase()}` : 'student')
+      : resultAccessScopeKey(targetTerm, targetSession);
+    setStudentDemoBusy(feature);
+    try {
+      const { grant, localOnly } = await unlockStudentDemoAccess(
+        user,
+        feature,
+        targetTerm,
+        targetSession,
+        configuredPrice,
+        workspace.profile.currency,
+        targetStudentAdmission,
+      );
+      setStudentDemoGrants((current) => [
+        ...current.filter((item) => !(item.feature === feature && item.scope_key === scopeKey)),
+        grant,
+      ]);
+      if (localOnly) setStudentDemoLocalOnly(true);
+      setNotice('Demo access unlocked. No real payment was processed.');
+      return true;
+    } catch (error) {
+      setNotice(`Could not unlock demo access. ${error instanceof Error ? error.message : 'Please try again.'}`);
+      return false;
+    } finally {
+      setStudentDemoBusy('');
+    }
+  };
+
+  const changeNotificationState = async (announcementId, action) => {
+    if (notificationBusy[announcementId]) return;
+    const previousState = notificationStates[announcementId];
+    const field = action === 'read' ? 'readAt' : 'deletedAt';
+    setNotificationStates((current) => ({
+      ...current,
+      [announcementId]: { ...(current[announcementId] || {}), [field]: new Date().toISOString() },
+    }));
+    setNotificationBusy((current) => ({ ...current, [announcementId]: true }));
+    try {
+      await updateNotificationState(user, announcementId, action);
+    } catch (error) {
+      setNotificationStates((current) => {
+        const updated = { ...current };
+        if (previousState) updated[announcementId] = previousState;
+        else delete updated[announcementId];
+        return updated;
+      });
+      setNotice(`Could not ${action === 'read' ? 'mark this notification as read' : 'delete this notification'}. ${error instanceof Error ? error.message : 'Please try again.'}`);
+    } finally {
+      setNotificationBusy((current) => ({ ...current, [announcementId]: false }));
+    }
+  };
+
   const addRecord = async (kind, values) => {
-    if (kind === 'studentPassword') {
-      if (!passwordResetStudent) throw new Error('Choose a student before resetting a password.');
-      if (values.password.length < 8) throw new Error('Set a student password with at least 8 characters.');
-      await resetStudentPassword(passwordResetStudent.admissionNumber, values.password);
-      setModal('');
-      setPasswordResetStudent(null);
-      setNotice(`Password reset for ${passwordResetStudent.name}.`);
-      return;
+    if (kind === 'period' && user.role !== 'admin') throw new Error('Only a school administrator can create timetable periods.');
+    if (['assessment', 'cbtExam'].includes(kind) && user.role !== 'teacher') throw new Error('Only teachers can create tests and CBT exams.');
+    if (kind === 'student' && user.role === 'teacher') {
+      const teacherProfile = workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
+      if (teacherProfile?.teacherType !== 'class') throw new Error('Only class teachers can add students.');
+      const assignedClass = workspace.classes.find((item) => (teacherProfile.classIds || []).includes(item.id));
+      const studentClass = workspace.classes.find((item) => classLabel(item).trim().toLowerCase() === String(values.className || '').trim().toLowerCase());
+      if (!assignedClass || !studentClass || !(teacherProfile.classIds || []).includes(studentClass.id)) {
+        throw new Error('A class teacher can only add students to an assigned class.');
+      }
+    }
+    if (['teacher', 'parent', 'class', 'payment'].includes(kind) && user.role !== 'admin') {
+      throw new Error('Only a school administrator can manage this record.');
+    }
+    if (kind === 'student' && !['admin', 'super-admin', 'teacher'].includes(user.role)) {
+      throw new Error('Only administrators and class teachers can add students.');
     }
 
     const id = createId();
@@ -436,18 +742,45 @@ function App() {
       const admissionNumber = values.admissionNumber.trim().toUpperCase();
       if (!values.name.trim()) throw new Error('Student full name is required.');
       if (!values.className) throw new Error('Assign the student to a class and arm.');
+      if (!values.gender) throw new Error('Select the student gender.');
+      if (!values.dateOfBirth) throw new Error('Enter the student date of birth.');
+      if (!values.stateOfOrigin?.trim()) throw new Error('Enter the student state of origin.');
+      if (!values.parentName?.trim()) throw new Error('Enter the parent or guardian name.');
+      if (!values.parentPhone?.trim()) throw new Error('Enter the parent or guardian phone number.');
+      const studentSubjects = Array.isArray(values.subjects) ? [...new Set(values.subjects.map((subject) => String(subject).trim()).filter(Boolean))] : [];
+      if (!studentSubjects.length) throw new Error('Assign at least one subject to the student.');
       if (workspace.students.some((student) => student.admissionNumber === admissionNumber)) throw new Error('That admission number is already in use.');
       if (values.password.length < 8) throw new Error('Set a student password with at least 8 characters.');
-      const student = { id, name: values.name.trim(), admissionNumber, className: values.className, parentName: values.parentName.trim(), parentPhone: values.parentPhone.trim(), status: 'Active' };
+      const student = {
+        id,
+        name: values.name.trim(),
+        admissionNumber,
+        gender: values.gender,
+        dateOfBirth: values.dateOfBirth,
+        stateOfOrigin: values.stateOfOrigin.trim(),
+        className: values.className,
+        subjects: studentSubjects,
+        parentName: values.parentName.trim(),
+        parentPhone: values.parentPhone.trim(),
+        status: 'Active',
+      };
       const provisioned = await provisionSchoolMember({
         role: 'student',
         name: student.name,
         admissionNumber,
         className: student.className,
+        gender: student.gender,
+        dateOfBirth: student.dateOfBirth,
+        stateOfOrigin: student.stateOfOrigin,
+        parentName: student.parentName,
+        parentPhone: student.parentPhone,
+        subjects: student.subjects,
+        avatarDataUri: values.avatarDataUri || '',
         password: values.password,
         workspaceRecord: student,
       });
       student.authUid = provisioned.authUserId;
+      student.avatarUrl = provisioned.avatarUrl || '';
       idCard = { type: 'Student', person: student, identifier: admissionNumber };
       updated.students = [...workspace.students, student];
     } else if (kind === 'teacher' || kind === 'parent') {
@@ -458,8 +791,13 @@ function App() {
       const classIds = Array.isArray(values.classIds) ? values.classIds : [];
       if (kind === 'teacher' && !classIds.length) throw new Error('Assign the teacher to at least one class.');
       if (kind === 'teacher' && values.teacherType === 'subject' && !values.subject?.trim()) throw new Error('Enter the subject taught by this subject teacher.');
-      const studentAdmissionNumber = values.studentAdmissionNumber?.trim().toUpperCase() || '';
-      if (kind === 'parent' && studentAdmissionNumber && !workspace.students.some((student) => student.admissionNumber === studentAdmissionNumber)) throw new Error('No student with this admission number was found in the school register.');
+      const studentAdmissionNumbers = kind === 'parent'
+        ? (Array.isArray(values.studentAdmissionNumbers) ? values.studentAdmissionNumbers : []).map((number) => number.trim().toUpperCase())
+        : [];
+      const subjects = kind === 'teacher' && Array.isArray(values.subjects) ? values.subjects : [];
+      if (kind === 'teacher' && values.teacherType === 'subject' && !subjects.length) throw new Error('Choose at least one subject for this subject teacher.');
+      if (kind === 'parent' && !studentAdmissionNumbers.length) throw new Error('Select at least one student for this parent account.');
+      if (kind === 'parent' && studentAdmissionNumbers.some((number) => !workspace.students.some((student) => student.admissionNumber.toUpperCase() === number))) throw new Error('One or more selected students could not be found in the school register.');
       const staffId = `TCH-${id.split('-').at(-1).toUpperCase()}`;
       const teacherType = values.teacherType === 'subject' ? 'subject' : 'class';
       const staffMember = {
@@ -469,13 +807,14 @@ function App() {
         name: values.name.trim(),
         email,
         phone: values.phone.trim(),
-        studentAdmissionNumber,
+        studentAdmissionNumber: studentAdmissionNumbers[0] || '',
+        studentAdmissionNumbers,
         role: kind,
         status: 'Active',
         classIds,
         teacherType,
-        subjects: teacherType === 'subject' && values.subject ? [values.subject.trim()] : [],
-        subject: teacherType === 'subject' ? values.subject?.trim() || '' : '',
+        subjects: teacherType === 'subject' ? subjects : [],
+        subject: teacherType === 'subject' ? subjects[0] || '' : '',
       };
       const provisioned = await provisionSchoolMember({
         role: kind,
@@ -486,9 +825,11 @@ function App() {
         staffId: kind === 'teacher' ? staffId : undefined,
         teacherType,
         subject: staffMember.subject,
+        subjects: staffMember.subjects,
         className: classIds.length ? classLabel(workspace.classes.find((item) => item.id === classIds[0]) || {}) : '',
         classIds: staffMember.classIds,
-        linkedStudentAdmissionNumber: studentAdmissionNumber,
+        linkedStudentAdmissionNumber: studentAdmissionNumbers[0] || '',
+        linkedStudentAdmissionNumbers: studentAdmissionNumbers,
         workspaceRecord: staffMember,
       });
       staffMember.authUid = provisioned.authUserId;
@@ -510,12 +851,70 @@ function App() {
       if (!values.title.trim() || !values.date) throw new Error('Event or deadline and date are required.');
       updated.events = [{ id, title: values.title.trim(), date: values.date, type: values.type || 'Event' }, ...workspace.events];
     } else if (kind === 'period') {
-      if (!values.classId || !values.subject.trim() || !values.startTime || !values.endTime) throw new Error('Choose a class, subject, and period time.');
-      if (values.endTime <= values.startTime) throw new Error('The end time must be after the start time.');
-      updated.classTimetable = [...workspace.classTimetable, { id, classId: values.classId, className: classLabel(workspace.classes.find((item) => item.id === values.classId) || {}), day: values.day, subject: values.subject.trim(), teacherName: values.teacherName.trim(), startTime: values.startTime, endTime: values.endTime }];
+      if (!WEEK_DAYS.includes(values.day) || !Array.isArray(values.periods) || !values.periods.length) {
+        throw new Error('Choose a day and add at least one class period.');
+      }
+      const newPeriods = values.periods.map((period) => {
+        const schoolClass = workspace.classes.find((item) => item.id === period.classId);
+        const periodType = TIMETABLE_PERIOD_TYPES.includes(period.periodType) ? period.periodType : 'Lesson';
+        const subject = String(period.subject || '').trim();
+        if (!schoolClass || !period.startTime || !period.endTime || (periodType === 'Lesson' && !subject) || (periodType === 'Other' && !subject)) {
+          throw new Error('Every timetable entry needs a class, period type, start time, and end time. Lessons and custom entries also need a subject or activity name.');
+        }
+        if (period.endTime <= period.startTime) throw new Error('Each period end time must be after its start time.');
+        return {
+          id: createId(),
+          classId: schoolClass.id,
+          className: classLabel(schoolClass),
+          day: values.day,
+          periodType,
+          subject: periodType === 'Lesson' || periodType === 'Other' ? subject : periodType,
+          teacherName: String(period.teacherName || '').trim(),
+          startTime: period.startTime,
+          endTime: period.endTime,
+        };
+      });
+      const combinedPeriods = newPeriods;
+      for (let index = 0; index < combinedPeriods.length; index += 1) {
+        for (let nextIndex = index + 1; nextIndex < combinedPeriods.length; nextIndex += 1) {
+          const first = combinedPeriods[index];
+          const second = combinedPeriods[nextIndex];
+          if (first.classId === second.classId && first.startTime < second.endTime && second.startTime < first.endTime) {
+            throw new Error(`Periods for ${first.className} overlap on ${values.day}. Adjust the times before saving.`);
+          }
+        }
+      }
+      updated.classTimetable = [...workspace.classTimetable.filter((period) => period.day !== values.day), ...newPeriods];
     } else if (kind === 'assessment') {
       if (!values.classId || !values.title.trim() || !values.date || !values.subject.trim()) throw new Error('Complete the assessment details.');
-      updated.scheduledAssessments = [...workspace.scheduledAssessments, { id, classId: values.classId, title: values.title.trim(), kind: values.kind || 'Test', date: values.date, subject: values.subject.trim(), startTime: values.startTime || '', durationMinutes: Number(values.durationMinutes) || 0 }];
+      const teacher = workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
+      if (!teacher?.classIds?.includes(values.classId)) throw new Error('You can only schedule assessments for your assigned classes.');
+      if (teacher.teacherType === 'subject' && !teacher.subjects?.includes(values.subject.trim())) throw new Error('You can only schedule assessments for your assigned subjects.');
+      updated.scheduledAssessments = [...workspace.scheduledAssessments, { id, classId: values.classId, title: values.title.trim(), kind: values.kind || 'Test', date: values.date, subject: values.subject.trim(), startTime: values.startTime || '', durationMinutes: Number(values.durationMinutes) || 0, createdBy: user.uid, teacherName: user.name }];
+    } else if (kind === 'cbtExam') {
+      if (!values.classId || !values.title.trim() || !values.date || !values.subject.trim()) throw new Error('Complete the CBT exam details.');
+      const teacher = workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
+      if (!teacher?.classIds?.includes(values.classId)) throw new Error('You can only create CBT exams for your assigned classes.');
+      if (teacher.teacherType === 'subject' && !teacher.subjects?.includes(values.subject.trim())) throw new Error('You can only create CBT exams for your assigned subjects.');
+      const questions = values.questions.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line, index) => {
+        const [text, ...fields] = line.split('|').map((field) => field.trim());
+        if (fields.length !== 5 || !text || fields.some((field) => !field)) {
+          throw new Error(`Question ${index + 1} needs a question, four options, and a correct option number (1-4), separated by |.`);
+        }
+        const correctAnswer = Number(fields[4]) - 1;
+        if (!Number.isInteger(correctAnswer) || correctAnswer < 0 || correctAnswer > 3) {
+          throw new Error(`Question ${index + 1} must use a correct option number from 1 to 4.`);
+        }
+        return { text, options: fields.slice(0, 4), correctAnswer };
+      });
+      if (!questions.length) throw new Error('Add at least one multiple-choice question.');
+      const schoolClass = workspace.classes.find((item) => item.id === values.classId);
+      updated.cbtExams = [...workspace.cbtExams, {
+        id, classId: values.classId, className: classLabel(schoolClass || {}),
+        title: values.title.trim(), subject: values.subject.trim(), date: values.date,
+        startTime: values.startTime || '', durationMinutes: Number(values.durationMinutes) || 0,
+        questions, createdBy: user.uid, teacherName: user.name,
+      }];
     }
     await persistWorkspace(updated);
     setModal('');
@@ -523,26 +922,121 @@ function App() {
     setNotice(`${kind === 'period' ? 'Timetable period' : kind[0].toUpperCase() + kind.slice(1)} saved.`);
   };
 
-  const markAttendance = (student, status) => {
-    const date = todayKey();
-    const record = { id: createId(), studentId: student.id, studentName: student.name, admissionNumber: student.admissionNumber, date, status, teacherId: user.uid };
+  const markAttendance = async (student, status, date = todayKey()) => {
+    const teacher = user.role === 'teacher' && workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
+    const studentClass = workspace.classes.find((item) => classLabel(item).trim().toLowerCase() === String(student.className || '').trim().toLowerCase());
+    if (!teacher || teacher.teacherType !== 'class' || !studentClass || !teacher.classIds?.includes(studentClass.id)) {
+      setNotice('Only a class teacher can record attendance for students in their assigned classes.');
+      return;
+    }
+    const record = { id: createId(), studentId: student.id, studentName: student.name, admissionNumber: student.admissionNumber, date, status, markedAt: new Date().toISOString(), teacherId: user.uid };
     const attendance = workspace.attendance.filter((item) => !(item.studentId === student.id && item.date === date));
-    persistWorkspace({ ...workspace, attendance: [...attendance, record] });
-    setNotice(`${student.name}: ${status.toLowerCase()} attendance saved.`);
+    try {
+      await persistWorkspace({ ...workspace, attendance: [...attendance, record] });
+      setNotice(`${student.name}: ${status.toLowerCase()} attendance saved.`);
+    } catch (error) {
+      setNotice(`Could not save attendance. ${error instanceof Error ? error.message : 'Please try again.'}`);
+    }
   };
 
-  const saveSettings = (event, logoDataUri) => {
+  const markStaffAttendance = async (staffMember, status, date = todayKey()) => {
+    const record = { id: createId(), kind: 'staff', staffId: staffMember.authUid || staffMember.id, staffName: staffMember.name, date, status, markedAt: new Date().toISOString(), markedBy: user.uid };
+    const attendance = workspace.attendance.filter((item) => !(item.kind === 'staff' && item.staffId === record.staffId && item.date === date));
+    try {
+      await persistWorkspace({ ...workspace, attendance: [...attendance, record] });
+      setNotice(`${staffMember.name}: ${status.toLowerCase()} staff attendance saved.`);
+    } catch (error) {
+      setNotice(`Could not save teacher attendance. ${error instanceof Error ? error.message : 'Please try again.'}`);
+    }
+  };
+
+  const saveSettings = async (event, logoDataUri) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const profile = { ...workspace.profile, schoolName: String(form.get('schoolName') || '').trim(), phone: String(form.get('phone') || '').trim(), address: String(form.get('address') || '').trim(), session: String(form.get('session') || ''), term: String(form.get('term') || ''), currency: String(form.get('currency') || 'NGN'), logoDataUri };
+    const profile = {
+      ...workspace.profile,
+      schoolName: String(form.get('schoolName') || '').trim(),
+      schoolCode: String(form.get('schoolCode') || '').trim().toUpperCase(),
+      phone: String(form.get('phone') || '').trim(),
+      address: String(form.get('address') || '').trim(),
+      session: String(form.get('session') || ''),
+      term: String(form.get('term') || ''),
+      currency: String(form.get('currency') || 'NGN'),
+      reportCardTemplate: String(form.get('reportCardTemplate') || 'academic-blue'),
+      reportCardAccent: String(form.get('reportCardAccent') || '#0752A0'),
+      reportCardMotto: String(form.get('reportCardMotto') || '').trim(),
+      logoDataUri,
+    };
     if (!profile.schoolName) { setNotice('School name is required.'); return; }
-    persistWorkspace({ ...workspace, profile });
-    setNotice('School profile saved.');
+    if (!/^[A-Z0-9]{2,8}\/\d{4}\/\d{4}$/.test(profile.schoolCode)) { setNotice('School code must use the format EJS/2000/0001.'); return; }
+    try {
+      await updateSchoolProfile(profile);
+      await persistWorkspace({ ...workspace, profile });
+      setNotice('School profile saved.');
+    } catch (error) {
+      setNotice(`Could not save the school profile. ${error instanceof Error ? error.message : 'Please try again.'}`);
+    }
   };
 
-  if (!user) {
+  const saveFinancePricing = async ({ idCardPrice, resultAccessPrice }) => {
+    if (user.role !== 'admin') throw new Error('Only a school administrator can change student access prices.');
+    await persistWorkspace({
+      ...workspace,
+      profile: { ...workspace.profile, idCardPrice, resultAccessPrice },
+    });
+    setNotice('Student access prices saved.');
+  };
+
+  const removeMember = async (member, role) => {
+    if (user.role !== 'admin') throw new Error('Only a school administrator can remove school members.');
+    const memberLabel = role === 'student' ? 'student' : role === 'teacher' ? 'teacher' : 'parent';
+    if (!window.confirm(`Permanently delete ${member.name}'s ${memberLabel} account? This cannot be undone.`)) return;
+    try {
+      await deleteSchoolMember({ authUid: member.authUid, memberId: member.id, role });
+      const updated = {
+        ...workspace,
+        students: role === 'student' ? workspace.students.filter((item) => item.id !== member.id) : workspace.students,
+        staff: role === 'student' ? workspace.staff : workspace.staff.filter((item) => item.id !== member.id),
+        attendance: role === 'student'
+          ? workspace.attendance.filter((item) => item.studentId !== member.id)
+          : role === 'teacher' ? workspace.attendance.filter((item) => item.staffId !== member.authUid) : workspace.attendance,
+        cbtAttempts: role === 'student'
+          ? workspace.cbtAttempts.filter((attempt) => attempt.student_id !== member.authUid)
+          : workspace.cbtAttempts,
+      };
+      setWorkspace(updated);
+      setNotice(`${memberLabel[0].toUpperCase()}${memberLabel.slice(1)} deleted.`);
+    } catch (error) {
+      setNotice(`Could not delete the ${memberLabel}. ${error instanceof Error ? error.message : 'Please try again.'}`);
+    }
+  };
+
+  const saveTeacherProfile = async (profile) => {
+    const avatarUrl = profile.avatarFile
+      ? await uploadTeacherProfilePhoto(user.schoolId, user.uid, profile.avatarFile)
+      : user.avatarUrl || '';
+    await updateTeacherProfile({ ...profile, avatarUrl });
+    setUser((current) => ({ ...current, name: profile.name, phone: profile.phone, avatarUrl }));
+    setWorkspace((current) => ({
+      ...current,
+      staff: current.staff.map((member) => member.authUid === user.uid
+        ? { ...member, name: profile.name, phone: profile.phone, avatarUrl }
+        : member),
+    }));
+    setNotice('Your profile was updated.');
+    return avatarUrl;
+  };
+
+  const changeTeacherPassword = async (password) => {
+    if (!supabase) throw new Error('Secure account storage is not configured.');
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) throw error;
+    setNotice('Your password was changed.');
+  };
+
+  if (!user || passwordRecovery) {
     if (!showAuth) {
-      return <LandingPage
+      return <LandingPage publicSchool={publicSchool} publicSchoolError={publicSchoolError} publicGalleryError={publicGalleryError} publicSchoolLoading={publicSchoolLoading} onRetrySchoolLoad={() => setPublicSchoolReload((current) => current + 1)}
         onRegister={() => { setAuthMode('signUp'); setLoginType('owner'); setAuthError(''); setShowAuth(true); }}
         onLogin={() => { setAuthMode('signIn'); setLoginType('staff'); setAuthError(''); setShowAuth(true); }}
       />;
@@ -550,7 +1044,31 @@ function App() {
     return <AuthScreen mode={authMode} setMode={setAuthMode} loginType={loginType} setLoginType={setLoginType} onSubmit={handleAuth} onResendConfirmation={resendConfirmation} pendingConfirmationEmail={pendingConfirmationEmail} resendBusy={resendBusy} error={authError} notice={authNotice} busy={authBusy} supabaseConfigured={supabaseConfigured} onHome={() => setShowAuth(false)} />;
   }
 
-  const schoolName = workspace.profile.schoolName || user.schoolName || 'Your school';
+  const schoolName = schoolDisplayName(workspace, user);
+  const visibleNotifications = visibleAnnouncementsForRole(workspace.announcements, user.role)
+    .filter((item) => !notificationStates[item.id]?.deletedAt);
+  const unreadNotificationCount = visibleNotifications.filter((item) => !notificationStates[item.id]?.readAt).length;
+  const idCardPrice = Number(workspace.profile.idCardPrice || 0);
+  const idCardAccessGranted = idCardPrice <= 0 || studentDemoGrants.some((grant) => grant.feature === 'id_card'
+    && (grant.scope_key === 'student'
+      || (user.role === 'parent' && grant.scope_key === `admission:${String(user.admissionNumber || '').toUpperCase()}`)));
+  const openStudentIdCard = async () => {
+    const student = workspace.students.find((item) => item.authUid === user.uid
+      || item.admissionNumber?.toUpperCase() === user.admissionNumber?.toUpperCase());
+    if (!student) {
+      setNotice('Your student ID card is not available. Ask the school administrator to check your student profile.');
+      return;
+    }
+    if (!idCardAccessGranted && !await requestDemoAccess('id_card')) return;
+    setGeneratedIdCard({ type: 'Student', person: student, identifier: student.admissionNumber });
+  };
+  const openParentIdCard = async (student) => {
+    if (!student) return;
+    const childScope = `admission:${String(student.admissionNumber || '').toUpperCase()}`;
+    const childGranted = idCardPrice <= 0 || studentDemoGrants.some((grant) => grant.feature === 'id_card' && grant.scope_key === childScope);
+    if (!childGranted && !await requestDemoAccess('id_card', workspace.profile.term, workspace.profile.session, student.admissionNumber)) return;
+    setGeneratedIdCard({ type: 'Student', person: student, identifier: student.admissionNumber });
+  };
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}>
@@ -558,49 +1076,77 @@ function App() {
         <div className="school-switcher"><span className="school-avatar">{workspace.profile.logoDataUri ? <img src={workspace.profile.logoDataUri} alt={`${schoolName} logo`} /> : <School size={17} />}</span><span className="switcher-text"><strong>{schoolName}</strong><small>{readableRole(user.role)} workspace</small></span><ChevronDown size={16} /></div>
         <nav className="main-nav" aria-label="Main navigation">
           <span className="nav-caption">WORKSPACE</span>
-          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && workspace.announcements.length > 0 && <span className="nav-count">{workspace.announcements.length}</span>}</button>)}
+          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && unreadNotificationCount > 0 && <span className="nav-count">{unreadNotificationCount}</span>}</button>)}
         </nav>
-        <div className="sidebar-bottom"><button className="user-card" onClick={signOut}><span className="user-avatar">{user.name?.slice(0, 1) || 'E'}</span><span className="user-label"><strong>{user.name}</strong><small>{readableRole(user.role)}</small></span><LogOut size={17} /></button></div>
+        <div className="sidebar-bottom"><button className="user-card" onClick={signOut}><span className="user-avatar">{user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : user.name?.slice(0, 1) || 'E'}</span><span className="user-label"><strong>{user.name}</strong><small>{readableRole(user.role)}</small></span><LogOut size={17} /></button></div>
       </aside>
       {mobileNavOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
       <main className="main-area">
-        <header className="topbar"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMobileNavOpen(true)}><Menu size={20} /></button><div className="breadcrumb">{schoolName}<span>/</span><strong>{NAVIGATION.find((item) => item.id === activePage)?.label || 'Home'}</strong></div><div className="top-actions"><span className="today-label">{new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</span><button className="icon-button notification-button" aria-label="Announcements" onClick={() => navigate('updates')}><Bell size={18} />{workspace.announcements.length > 0 && <i />}</button><span className="top-avatar">{user.name?.slice(0, 1) || 'E'}</span></div></header>
+        <header className="topbar"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMobileNavOpen(true)}><Menu size={20} /></button><div className="breadcrumb">{schoolName}<span>/</span><strong>{NAVIGATION.find((item) => item.id === activePage)?.label || 'Home'}</strong></div><div className="top-actions"><span className="today-label">{new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</span><button className="icon-button notification-button" aria-label={`${unreadNotificationCount} unread notifications`} onClick={() => navigate('updates')}>{unreadNotificationCount > 0 && <span className="notification-count">{unreadNotificationCount}</span>}<Bell size={18} />{unreadNotificationCount > 0 && <i />}</button><span className="top-avatar">{user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : user.name?.slice(0, 1) || 'E'}</span></div></header>
         <div className="page-scroll"><div className="page-content">
           {notice && <div className="notice-banner"><Check size={16} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
-          {activePage === 'home' && <HomePage user={user} workspace={workspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} />}
-          {activePage === 'people' && <PeoplePage workspace={workspace} query={query} setQuery={setQuery} user={user} onAdd={(kind) => setModal(kind)} onResetPassword={(student) => { setPasswordResetStudent(student); setModal('studentPassword'); }} onMark={markAttendance} />}
+          {activePage === 'home' && <HomePage user={user} workspace={workspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} onStudentIdCard={openStudentIdCard} onParentIdCard={openParentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={studentDemoGrants} demoAccessLocalOnly={studentDemoLocalOnly} demoAccessBusy={studentDemoBusy === 'id_card'} />}
+          {activePage === 'calendar' && <CalendarPage user={user} events={workspace.events} onAdd={() => setModal('event')} />}
+          {activePage === 'people' && <PeoplePage workspace={workspace} query={query} setQuery={setQuery} user={user} onAdd={(kind) => setModal(kind)} onUpdate={async (member) => {
+            await updateSchoolMember(member);
+            setWorkspace((current) => ({ ...current }));
+            setNotice('Profile updated successfully.');
+          }} onDelete={removeMember} />}
           {activePage === 'classes' && <ClassesPage workspace={workspace} onAdd={() => setModal('class')} />}
-          {activePage === 'attendance' && <AttendancePage workspace={workspace} user={user} onMark={markAttendance} />}
-          {activePage === 'schedule' && <SchedulePage workspace={workspace} onAdd={(kind) => setModal(kind)} user={user} />}
-          {activePage === 'updates' && <UpdatesPage workspace={workspace} onAdd={(kind) => setModal(kind)} />}
-          {activePage === 'finance' && <FinancePage workspace={workspace} onAdd={(kind) => setModal(kind)} />}
+          {activePage === 'attendance' && <AttendancePage workspace={workspace} user={user} onMark={markAttendance} onMarkStaff={markStaffAttendance} />}
+          {activePage === 'schedule' && <SchedulePage workspace={workspace} onAdd={(kind, day) => { if (kind === 'period') setTimetableModalDay(day || 'Monday'); setModal(kind); }} user={user} />}
+          {activePage === 'cbt' && <CbtPage workspace={workspace} user={user} onAdd={() => setModal('cbtExam')} onSubmit={async (exam, answers) => {
+            const result = await submitCbtAttempt(exam.id, answers);
+            setWorkspace((current) => ({ ...current, cbtAttempts: [...current.cbtAttempts, { exam_id: exam.id, student_name: user.name, score: result.score, total_questions: result.totalQuestions, submitted_at: result.submittedAt }] }));
+            setNotice(`Exam submitted. Score: ${result.score}/${result.totalQuestions}.`);
+          }} />}
+          {activePage === 'results' && <ResultsPage user={user} workspace={workspace} accessGrants={studentDemoGrants} accessLocalOnly={studentDemoLocalOnly} accessLoading={studentDemoLoading} accessBusy={studentDemoBusy === 'results'} onDemoUnlock={requestDemoAccess} />}
+          {activePage === 'updates' && <UpdatesPage workspace={workspace} user={user} onAdd={(kind) => setModal(kind)} notificationStates={notificationStates} notificationBusy={notificationBusy} onNotificationAction={changeNotificationState} />}
+          {activePage === 'finance' && <FinancePage workspace={workspace} user={user} onAdd={(kind) => setModal(kind)} onSavePricing={saveFinancePricing} />}
           {activePage === 'reports' && <ReportsPage workspace={workspace} />}
-          {activePage === 'settings' && <SettingsPage workspace={workspace} onSubmit={saveSettings} user={user} />}
+          {activePage === 'settings' && (user.role === 'teacher'
+            ? <TeacherSettingsPage user={user} onSaveProfile={saveTeacherProfile} onChangePassword={changeTeacherPassword} />
+            : ['student', 'parent'].includes(user.role)
+              ? <StudentParentSettingsPage user={user} workspace={workspace} onUpdate={updateSchoolMember} onChangePassword={changeTeacherPassword} onWorkspaceUpdated={setWorkspace} />
+            : <><SettingsPage workspace={workspace} onSubmit={saveSettings} user={user} /><SchoolGallerySettings user={user} /></>)}
           {activePage === 'access' && user.role === 'super-admin' && <><PageHeading eyebrow="SYSTEM ADMINISTRATION" title="Account access" description="Assign school account roles and review pending access." /><AccessPanel accountsState={accountsState} setAccountsState={setAccountsState} /></>}
         </div></div>
       </main>
-      {modal && <RecordModal kind={modal} workspace={workspace} student={passwordResetStudent} onClose={() => { setModal(''); setPasswordResetStudent(null); }} onSave={addRecord} />}
+      {modal && <RecordModal kind={modal} workspace={workspace} user={user} initialDay={timetableModalDay} onClose={() => setModal('')} onSave={addRecord} />}
       {generatedIdCard && <IdCardDialog card={generatedIdCard} workspace={workspace} onClose={() => setGeneratedIdCard(null)} />}
     </div>
   );
 }
 
+function PasswordInput({ label, ...inputProps }) {
+  const [visible, setVisible] = useState(false);
+  const VisibilityIcon = visible ? EyeOff : Eye;
+  return <label className="password-field">{label}<span className="password-input-control"><input {...inputProps} type={visible ? 'text' : 'password'} /><button type="button" className="password-visibility-toggle" aria-label={`${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`} title={`${visible ? 'Hide' : 'Show'} password`} onClick={() => setVisible((current) => !current)}><VisibilityIcon size={16} /></button></span></label>;
+}
+
 function AuthScreen({ mode, setMode, loginType, setLoginType, onSubmit, onResendConfirmation, pendingConfirmationEmail, resendBusy, error, notice, busy, supabaseConfigured, onHome }) {
   const isSignUp = mode === 'signUp';
+  const isForgotPassword = mode === 'forgotPassword';
+  const isResetPassword = mode === 'resetPassword';
   const student = loginType === 'student';
-  return <main className="auth-layout"><section className="auth-story"><div className="auth-brand"><img src="/edu-meet-logo.png" alt="Edu-Meet" /></div><div className="story-copy"><span className="story-kicker"><i /> YOUR SCHOOL, CONNECTED</span><h1>Every part of school,<br /><em>in sync.</em></h1><p>One calm place for school operations, teaching, and the people who make learning matter.</p><div className="story-points"><span><Users size={17} /> People & classes</span><span><CalendarDays size={17} /> Timetables & attendance</span><span><Bell size={17} /> School updates</span></div></div><div className="story-footer">A simpler school day starts here.</div></section><section className="auth-main"><div className="auth-mobile-brand"><img src="/edu-meet-logo.png" alt="Edu-Meet" /></div><button className="auth-back" onClick={onHome}><ArrowLeft size={15} /> Home</button><div className="auth-card"><div className="auth-topline"><div><span className="eyebrow">{isSignUp ? 'SET UP YOUR SCHOOL' : 'WELCOME BACK'}</span><h2>{isSignUp ? 'Create your school account' : student ? 'Student sign in' : 'Sign in'}</h2><p>{isSignUp ? 'Create an owner account to set up your school workspace and manage its day-to-day operations.' : student ? 'Use the admission number and password provided by your school to continue to your learning workspace.' : 'Sign in to continue to your school workspace.'}</p></div><div className="auth-mark"><GraduationCap size={22} /></div></div>{!isSignUp && <div className="login-tabs" role="tablist" aria-label="Account type"><button className={loginType === 'staff' ? 'selected' : ''} onClick={() => setLoginType('staff')}>Staff & parents</button><button className={student ? 'selected' : ''} onClick={() => setLoginType('student')}>Students</button><button className={loginType === 'owner' ? 'selected' : ''} onClick={() => { setLoginType('owner'); setMode('signUp'); }}>Admin / Owner</button></div>}
+  return <main className="auth-layout"><section className="auth-story"><div className="auth-brand"><img src="/edu-meet-logo.png" alt="Edu-Meet" /></div><div className="story-copy"><span className="story-kicker"><i /> YOUR SCHOOL, CONNECTED</span><h1>Every part of school,<br /><em>in sync.</em></h1><p>One calm place for school operations, teaching, and the people who make learning matter.</p><div className="story-points"><span><Users size={17} /> People & classes</span><span><CalendarDays size={17} /> Timetables & attendance</span><span><Bell size={17} /> School updates</span></div></div><div className="story-footer">A simpler school day starts here.</div></section><section className="auth-main"><div className="auth-mobile-brand"><img src="/edu-meet-logo.png" alt="Edu-Meet" /></div><button className="auth-back" onClick={onHome}><ArrowLeft size={15} /> Home</button><div className="auth-card"><div className="auth-topline"><div><span className="eyebrow">{isSignUp ? 'SET UP YOUR SCHOOL' : isForgotPassword ? 'ACCOUNT RECOVERY' : isResetPassword ? 'CHOOSE A NEW PASSWORD' : 'WELCOME BACK'}</span><h2>{isSignUp ? 'Create your school account' : isForgotPassword ? 'Forgot your password?' : isResetPassword ? 'Reset your password' : student ? 'Student sign in' : 'Sign in'}</h2><p>{isSignUp ? 'Create an owner account to set up your school workspace and manage its day-to-day operations.' : isForgotPassword ? 'Enter the email address on your account and we will send a secure reset link.' : isResetPassword ? 'Choose a new password with at least 8 characters.' : student ? 'Use the admission number and password provided by your school to continue to your learning workspace.' : 'Sign in to continue to your school workspace.'}</p></div><div className="auth-mark"><GraduationCap size={22} /></div></div>{!isSignUp && !isForgotPassword && !isResetPassword && <div className="login-tabs" role="tablist" aria-label="Account type"><button className={loginType === 'staff' ? 'selected' : ''} onClick={() => setLoginType('staff')}>Staff & parents</button><button className={student ? 'selected' : ''} onClick={() => setLoginType('student')}>Students</button><button className={loginType === 'owner' ? 'selected' : ''} onClick={() => { setLoginType('owner'); setMode('signUp'); }}>Admin / Owner</button></div>}
     <form className="auth-form" onSubmit={onSubmit}>
-      {isSignUp && <label>Fullname<input name="name" autoComplete="name" placeholder="Enter your full name" required /></label>}
-      {student ? <label>Admission number<input name="admissionNumber" autoCapitalize="characters" placeholder="Enter your admission number" required /></label> : <label>Email address<input name="email" type="email" autoComplete="email" placeholder="you@example.com" required /></label>}
-      <label>Password<input name="password" type="password" autoComplete={isSignUp ? 'new-password' : 'current-password'} placeholder="At least 8 characters" minLength="8" required /></label>
-      {isSignUp && <label>Confirm password<input name="confirmPassword" type="password" autoComplete="new-password" placeholder="Re-enter your password" required /></label>}
+      {isSignUp && <label>Full name<input name="name" autoComplete="name" placeholder="Enter your full name" required /></label>}
+      {isSignUp && <label>School name<input name="schoolName" placeholder="Enter your school name" required /></label>}
+      {isSignUp && <label>School code<input name="schoolCode" placeholder="e.g. EJS/2000/0001" pattern="[A-Za-z0-9]{2,8}/[0-9]{4}/[0-9]{4}" title="Use the format EJS/2000/0001" required /></label>}
+      {!isResetPassword && (student && !isForgotPassword ? <label>Admission number<input name="admissionNumber" autoCapitalize="characters" placeholder="Enter your admission number" required /></label> : <label>Email address<input name="email" type="email" autoComplete="email" placeholder="you@example.com" required /></label>)}
+      {!isForgotPassword && <PasswordInput label={isResetPassword ? 'New password' : 'Password'} name="password" autoComplete={isSignUp || isResetPassword ? 'new-password' : 'current-password'} placeholder="At least 8 characters" minLength="8" required />}
+      {(isSignUp || isResetPassword) && <PasswordInput label="Confirm password" name="confirmPassword" autoComplete="new-password" placeholder="Re-enter your password" minLength="8" required />}
       {error && <div className="form-alert" role="alert">{error}</div>}{notice && <div className="form-notice">{notice}</div>}
       {isSignUp && pendingConfirmationEmail && <button type="button" className="text-link" onClick={onResendConfirmation} disabled={resendBusy}>{resendBusy ? 'Requesting email…' : 'Resend confirmation email'}</button>}
-      <button className="button-primary auth-submit" disabled={busy}>{busy ? <><span className="spinner" /> Please wait</> : isSignUp ? 'Create account' : 'Sign in'}<ArrowRight size={17} /></button>
+      {!isSignUp && !isForgotPassword && !isResetPassword && (student
+        ? <p className="quiet-empty">Need a new student password? Ask your school administrator.</p>
+        : <button type="button" className="text-link" onClick={() => setMode('forgotPassword')}>Forgot password?</button>)}
+      <button className="button-primary auth-submit" disabled={busy}>{busy ? <><span className="spinner" /> Please wait</> : isSignUp ? 'Create account' : isForgotPassword ? 'Send reset link' : isResetPassword ? 'Update password' : 'Sign in'}<ArrowRight size={17} /></button>
     </form>
-    {isSignUp ? <p className="auth-switch">Already have an account? <button onClick={() => { setMode('signIn'); setLoginType('staff'); }}>Back to sign in</button></p> : <p className="auth-switch">New to Edu-Meet? <button onClick={() => { setMode('signUp'); setLoginType('owner'); }}>Set up your school</button></p>}
-    <div className="local-note"><Shield size={15} /><span>{supabaseConfigured ? 'Authentication and school records are stored securely with Supabase.' : 'Web preview · Data stays in this browser on this device.'}</span></div>
-  </div><footer className="auth-footer">© {new Date().getFullYear()} Edu-Meet <span>·</span> School operations, made simpler</footer></section></main>;
+    {isSignUp ? <p className="auth-switch">Already have an account? <button onClick={() => { setMode('signIn'); setLoginType('staff'); }}>Back to sign in</button></p> : isForgotPassword || isResetPassword ? <p className="auth-switch"><button onClick={() => setMode('signIn')}>Back to sign in</button></p> : <p className="auth-switch">New to Edu-Meet? <button onClick={() => { setMode('signUp'); setLoginType('owner'); }}>Set up your school</button></p>}
+    <div className="local-note"><Shield size={15} /><span>{supabaseConfigured ? 'Authentication and school records are stored securely.' : 'Web preview  ·  Data stays in this browser on this device.'}</span></div>
+  </div><footer className="auth-footer">Â© {new Date().getFullYear()} Edu-Meet <span> · </span> School operations, made simpler</footer></section></main>;
 }
 
 function PageHeading({ eyebrow, title, description, actions }) {
@@ -618,56 +1164,170 @@ function MetricCard({ label, value, note, icon: Icon, tone = 'navy' }) {
 function Panel({ title, link, onClick, children, className = '' }) {
   return <section className={`panel ${className}`}><div className="panel-heading"><h2>{title}</h2>{link && <button className="text-link" onClick={onClick}>{link}<ArrowRight size={14} /></button>}</div>{children}</section>;
 }
-function HomePage({ user, workspace, onNavigate, onAdd }) {
+function CalendarPage({ user, events, onAdd }) {
+  const today = todayKey();
+  const sortedEvents = events.filter((event) => event.date).slice().sort((first, second) => first.date.localeCompare(second.date));
+  const upcomingEvents = sortedEvents.filter((event) => event.date >= today);
+  const pastEvents = sortedEvents.filter((event) => event.date < today).reverse();
+  const renderEvents = (items) => <div className="announcement-list">{items.map((event) => (
+    <div className="event-row" key={event.id}>
+      <span className="event-date"><strong>{new Date(`${event.date}T00:00:00`).getDate()}</strong><small>{new Date(`${event.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short' })}</small></span>
+      <span><strong>{event.title}</strong><small>{event.type || 'School event'}  ·  {formattedDate(event.date)}</small></span>
+    </div>
+  ))}</div>;
+  return <>
+    <PageHeading eyebrow="SCHOOL CALENDAR" title="School calendar" description="View school events and important dates." actions={user.role === 'admin' && <PrimaryButton icon={CalendarDays} onClick={onAdd}>Add event</PrimaryButton>} />
+    <Panel title="Upcoming events & deadlines" className="table-panel">
+      {upcomingEvents.length ? renderEvents(upcomingEvents) : <EmptyState title="No upcoming events" text="School events and deadlines will appear here when they are added." action={user.role === 'admin' ? 'Add an event' : ''} onClick={onAdd} />}
+    </Panel>
+    {pastEvents.length > 0 && <Panel title="Past events" className="table-panel">{renderEvents(pastEvents)}</Panel>}
+  </>;
+}
+function HomePage({ user, workspace, onNavigate, onAdd, onStudentIdCard, onParentIdCard, idCardAccessGranted, idCardPrice, idCardGrants, demoAccessLocalOnly, demoAccessBusy }) {
   const { students, staff, classes, attendance, payments, announcements, events } = workspace;
-  const todayAttendance = attendance.filter((item) => item.date === todayKey());
+  const todayAttendance = attendance.filter((item) => item.date === todayKey() && item.kind !== 'staff');
   const present = todayAttendance.filter((item) => ['Present', 'Late'].includes(item.status)).length;
   const collection = payments.filter((item) => item.date?.startsWith(todayKey().slice(0, 7))).reduce((sum, item) => sum + Number(item.amount || 0), 0);
   const isStudent = user.role === 'student';
   const greetingName = user.name?.split(' ')[0] || 'there';
   return <>
-    <PageHeading eyebrow="SCHOOL OVERVIEW" title={`Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, ${greetingName}`} description={`${workspace.profile.term || 'First term'} · ${workspace.profile.session || '2026/2027'} session`} actions={<span className="live-pill"><i /> SCHOOL WORKSPACE</span>} />
-    {isStudent ? <StudentOverview user={user} workspace={workspace} onNavigate={onNavigate} /> : user.role === 'parent' ? <ParentOverview user={user} workspace={workspace} onNavigate={onNavigate} /> : <>
-      <div className="metric-grid"><MetricCard label="Total students" value={students.length.toLocaleString()} note="Enrolled this session" icon={GraduationCap} tone="green" /><MetricCard label="Active staff" value={staff.filter((item) => item.status !== 'Inactive').length.toLocaleString()} note={`${staff.filter((item) => item.role === 'teacher').length} teachers`} icon={Users} tone="blue" /><MetricCard label="Present today" value={todayAttendance.length ? `${present} / ${todayAttendance.length}` : '—'} note={todayAttendance.length ? `${todayAttendance.filter((item) => item.status === 'Absent').length} absent` : 'Attendance not recorded yet'} icon={ClipboardCheck} tone="amber" /><MetricCard label="Fees collected" value={money(collection, workspace.profile.currency)} note="This month" icon={Coins} tone="coral" /></div>
-      <div className="dashboard-grid"><Panel title="School activity" className="activity-panel"><div className="activity-summary"><div><span className="chart-kicker">STUDENT ATTENDANCE</span><strong>{todayAttendance.length ? `${Math.round((present / todayAttendance.length) * 100)}%` : '—'}</strong><small>{todayAttendance.length ? `${present} students present today` : 'Mark today’s attendance to see a summary'}</small></div><div className="donut" style={{ '--percent': todayAttendance.length ? `${(present / todayAttendance.length) * 100}%` : '0%' }}><span>{todayAttendance.length ? `${Math.round((present / todayAttendance.length) * 100)}%` : '0%'}</span></div></div><div className="chart-baseline"><span>Attendance updates appear here as your school records them.</span></div></Panel><Panel title="Quick actions" className="quick-panel"><div className="quick-actions"><button onClick={() => onAdd('student')}><span className="quick-icon green"><Users size={18} /></span><span><strong>Add a student</strong><small>Register a learner</small></span><ArrowRight size={15} /></button><button onClick={() => onAdd('period')}><span className="quick-icon blue"><CalendarDays size={18} /></span><span><strong>Plan a timetable</strong><small>Schedule class periods</small></span><ArrowRight size={15} /></button><button onClick={() => onAdd('announcement')}><span className="quick-icon amber"><Bell size={18} /></span><span><strong>Share an update</strong><small>Post a school announcement</small></span><ArrowRight size={15} /></button></div></Panel><Panel title="Recent announcements" link="View all" onClick={() => onNavigate('updates')} className="announcements-panel">{announcements.length ? <div className="announcement-list">{announcements.slice(0, 4).map((item) => <AnnouncementRow key={item.id} item={item} />)}</div> : <div className="compact-empty"><Bell size={19} /><span><strong>No announcements yet</strong><small>School updates will appear here.</small></span><button onClick={() => onAdd('announcement')} aria-label="Create announcement"><Plus size={17} /></button></div>}</Panel><Panel title="Upcoming events" link="View calendar" onClick={() => onNavigate('schedule')} className="events-panel">{events.filter((item) => item.date >= todayKey()).length ? events.filter((item) => item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 3).map((event) => <div className="event-row" key={event.id}><span className="event-date"><strong>{new Date(`${event.date}T00:00:00`).getDate()}</strong><small>{new Date(`${event.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short' })}</small></span><span><strong>{event.title}</strong><small>{event.type || 'School event'}</small></span></div>) : <div className="compact-empty"><CalendarDays size={19} /><span><strong>No upcoming events</strong><small>Add school events and deadlines.</small></span><button onClick={() => onAdd('event')} aria-label="Add event"><Plus size={17} /></button></div>}</Panel></div>
+    <PageHeading eyebrow="SCHOOL OVERVIEW" title={`Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, ${greetingName}`} description={`${workspace.profile.term || 'First term'}  ·  ${workspace.profile.session || '2026/2027'} session`} actions={<span className="live-pill"><i /> SCHOOL WORKSPACE</span>} />
+    {isStudent ? <StudentOverview user={user} workspace={workspace} onNavigate={onNavigate} onStudentIdCard={onStudentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} demoAccessLocalOnly={demoAccessLocalOnly} demoAccessBusy={demoAccessBusy} /> : user.role === 'parent' ? <ParentOverview user={user} workspace={workspace} onNavigate={onNavigate} onParentIdCard={onParentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={idCardGrants} demoAccessLocalOnly={demoAccessLocalOnly} demoAccessBusy={demoAccessBusy} /> : <>
+      <div className="metric-grid"><MetricCard label="Total students" value={students.length.toLocaleString()} note="Enrolled this session" icon={GraduationCap} tone="green" /><MetricCard label="Active staff" value={staff.filter((item) => item.status !== 'Inactive').length.toLocaleString()} note={`${staff.filter((item) => item.role === 'teacher').length} teachers`} icon={Users} tone="blue" /><MetricCard label="Present today" value={todayAttendance.length ? `${present} / ${todayAttendance.length}` : '”'} note={todayAttendance.length ? `${todayAttendance.filter((item) => item.status === 'Absent').length} absent` : 'Attendance not recorded yet'} icon={ClipboardCheck} tone="amber" />{user.role !== 'teacher' && <MetricCard label="Fees collected" value={money(collection, workspace.profile.currency)} note="This month" icon={Coins} tone="coral" />}</div>
+      <div className="dashboard-grid"><Panel title="School activity" className="activity-panel"><div className="activity-summary"><div><span className="chart-kicker">STUDENT ATTENDANCE</span><strong>{todayAttendance.length ? `${Math.round((present / todayAttendance.length) * 100)}%` : '”'}</strong><small>{todayAttendance.length ? `${present} students present today` : 'Mark today’s attendance to see a summary'}</small></div><div className="donut" style={{ '--percent': todayAttendance.length ? `${(present / todayAttendance.length) * 100}%` : '0%' }}><span>{todayAttendance.length ? `${Math.round((present / todayAttendance.length) * 100)}%` : '0%'}</span></div></div><div className="chart-baseline"><span>Attendance updates appear here as your school records them.</span></div></Panel>{user.role === 'admin' && <Panel title="Quick actions" className="quick-panel"><div className="quick-actions"><button onClick={() => onAdd('student')}><span className="quick-icon green"><Users size={18} /></span><span><strong>Add a student</strong><small>Register a learner</small></span><ArrowRight size={15} /></button><button onClick={() => onAdd('period')}><span className="quick-icon blue"><CalendarDays size={18} /></span><span><strong>Plan a timetable</strong><small>Schedule class periods</small></span><ArrowRight size={15} /></button><button onClick={() => onAdd('announcement')}><span className="quick-icon amber"><Bell size={18} /></span><span><strong>Share an update</strong><small>Post a school announcement</small></span><ArrowRight size={15} /></button></div></Panel>}<Panel title="Recent announcements" link="View all" onClick={() => onNavigate('updates')} className="announcements-panel">{announcements.length ? <div className="announcement-list">{announcements.slice(0, 4).map((item) => <AnnouncementRow key={item.id} item={item} />)}</div> : <div className="compact-empty"><Bell size={19} /><span><strong>No announcements yet</strong><small>School updates will appear here.</small></span><button onClick={() => onAdd('announcement')} aria-label="Create announcement"><Plus size={17} /></button></div>}</Panel><Panel title="Upcoming events" link="View calendar" onClick={() => onNavigate('calendar')} className="events-panel">{events.filter((item) => item.date >= todayKey()).length ? events.filter((item) => item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 3).map((event) => <div className="event-row" key={event.id}><span className="event-date"><strong>{new Date(`${event.date}T00:00:00`).getDate()}</strong><small>{new Date(`${event.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short' })}</small></span><span><strong>{event.title}</strong><small>{event.type || 'School event'}</small></span></div>) : <div className="compact-empty"><CalendarDays size={19} /><span><strong>No upcoming events</strong><small>Add school events and deadlines.</small></span><button onClick={() => onAdd('event')} aria-label="Add event"><Plus size={17} /></button></div>}</Panel></div>
       {user.role === 'super-admin' && <div className="super-admin-note"><Shield size={16} /><span><strong>Account access</strong> Assign school account roles from the access panel below.</span></div>}
     </>}
   </>;
 }
-function StudentOverview({ user, workspace, onNavigate }) {
+function StudentOverview({ user, workspace, onNavigate, onStudentIdCard, idCardAccessGranted, idCardPrice, demoAccessLocalOnly, demoAccessBusy }) {
   const student = workspace.students.find((item) => item.admissionNumber === user.admissionNumber) || user;
   const studentClass = workspace.classes.find((item) => classLabel(item).toLowerCase() === String(student.className || '').toLowerCase());
   const periods = workspace.classTimetable.filter((item) => item.classId === studentClass?.id).sort((a, b) => a.startTime.localeCompare(b.startTime));
   const assessments = workspace.scheduledAssessments.filter((item) => item.classId === studentClass?.id && item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date));
-  return <><div className="student-welcome"><div><span className="eyebrow">STUDENT WORKSPACE</span><h2>Hello, {user.name}</h2><p>{student.className || 'Class not assigned'} · {student.admissionNumber}</p></div><span className="welcome-mark"><GraduationCap size={26} /></span></div><div className="student-grid"><Panel title="Class timetable" link="Open timetable" onClick={() => onNavigate('schedule')} className="student-panel"><SimplePeriods periods={periods.slice(0, 5)} empty="No timetable periods are scheduled for your class yet." /></Panel><Panel title="Upcoming tests & examinations" link="View schedule" onClick={() => onNavigate('schedule')} className="student-panel"><div className="announcement-list">{assessments.length ? assessments.slice(0, 4).map((item) => <div className="list-row" key={item.id}><span className="list-icon blue"><CalendarDays size={16} /></span><span className="list-main"><strong>{item.kind}: {item.title}</strong><small>{item.subject} · {formattedDate(item.date)}</small></span><span className="status-tag status-info">Upcoming</span></div>) : <p className="quiet-empty">No upcoming tests or examinations are scheduled.</p>}</div></Panel></div><Panel title="School updates" link="All updates" onClick={() => onNavigate('updates')}><div className="announcement-list">{workspace.announcements.length ? workspace.announcements.slice(0, 3).map((item) => <AnnouncementRow key={item.id} item={item} />) : <p className="quiet-empty">School announcements will appear here.</p>}</div></Panel></>;
+  return <><div className="student-welcome"><div><span className="eyebrow">STUDENT WORKSPACE</span><h2>Hello, {user.name}</h2><p>{student.className || 'Class not assigned'}  ·  {student.admissionNumber}</p></div><span className="welcome-mark"><GraduationCap size={26} /></span></div>
+    <Panel title="Student ID card" className="student-access-panel"><p>{idCardPrice > 0 ? `School ID card price: ${money(idCardPrice, workspace.profile.currency)}.` : 'Your school ID card is available at no charge.'} {idCardAccessGranted ? 'You can view and print your card.' : 'Unlock this demo feature to view and print your card; no payment is processed.'}</p>{demoAccessLocalOnly && <small>Demo access is saved on this device only.</small>}<button className="button-primary" type="button" disabled={demoAccessBusy} onClick={onStudentIdCard}>{demoAccessBusy ? 'Unlocking…' : idCardAccessGranted ? 'View and print ID card' : `Demo unlock  ·  ${money(idCardPrice, workspace.profile.currency)}`}</button></Panel>
+    <div className="student-grid"><Panel title="Class timetable" link="Open timetable" onClick={() => onNavigate('schedule')} className="student-panel"><SimplePeriods periods={periods.slice(0, 5)} empty="No timetable periods are scheduled for your class yet." /></Panel><Panel title="Upcoming tests & examinations" link="View schedule" onClick={() => onNavigate('schedule')} className="student-panel"><div className="announcement-list">{assessments.length ? assessments.slice(0, 4).map((item) => <div className="list-row" key={item.id}><span className="list-icon blue"><CalendarDays size={16} /></span><span className="list-main"><strong>{item.kind}: {item.title}</strong><small>{item.subject}  ·  {formattedDate(item.date)}</small></span><span className="status-tag status-info">Upcoming</span></div>) : <p className="quiet-empty">No upcoming tests or examinations are scheduled.</p>}</div></Panel></div><Panel title="School updates" link="All updates" onClick={() => onNavigate('updates')}><div className="announcement-list">{workspace.announcements.length ? workspace.announcements.slice(0, 3).map((item) => <AnnouncementRow key={item.id} item={item} />) : <p className="quiet-empty">School announcements will appear here.</p>}</div></Panel></>;
 }
-function ParentOverview({ user, workspace, onNavigate }) {
-  const profile = workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
-  const student = workspace.students.find((item) => item.admissionNumber === profile?.studentAdmissionNumber);
-  const studentClass = workspace.classes.find((item) => classLabel(item).toLowerCase() === String(student?.className || '').toLowerCase());
-  const assessments = workspace.scheduledAssessments.filter((item) => item.classId === studentClass?.id && item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date));
+function ParentOverview({ user, workspace, onNavigate, onParentIdCard, idCardAccessGranted, idCardPrice, idCardGrants = [], demoAccessLocalOnly, demoAccessBusy }) {
+  const children = workspace.students;
+  const childClassIds = new Set(workspace.classes.filter((schoolClass) => children.some((student) => classLabel(schoolClass).toLowerCase() === String(student.className || '').toLowerCase())).map((schoolClass) => schoolClass.id));
+  const assessments = workspace.scheduledAssessments.filter((item) => childClassIds.has(item.classId) && item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date));
+  const childAuthIds = new Set(children.map((student) => student.authUid).filter(Boolean));
+  const cbtResults = workspace.cbtAttempts.filter((attempt) => childAuthIds.has(attempt.student_id));
   const updates = workspace.announcements.filter((item) => ['Whole school', 'Parents', 'parent'].includes(item.audience));
-  return <><div className="student-welcome"><div><span className="eyebrow">FAMILY & SCHOOL UPDATES</span><h2>Welcome, {user.name}</h2><p>{student ? `${student.name} · ${student.className || 'Class not assigned'}` : 'Your family and school updates workspace'}</p></div><span className="welcome-mark"><Users size={24} /></span></div>{student ? <div className="metric-grid compact-metrics"><MetricCard label="Linked student" value={student.name} note={student.admissionNumber} icon={GraduationCap} tone="green" /><MetricCard label="Class" value={student.className || 'Not assigned'} note="Current class" icon={BookOpen} tone="blue" /><MetricCard label="Attendance this month" value={workspace.attendance.filter((item) => item.studentId === student.id && item.date.startsWith(todayKey().slice(0, 7))).length} note="Recorded school days" icon={ClipboardCheck} tone="amber" /></div> : <div className="notice-banner"><CircleHelp size={16} />No student is linked to this parent account yet. Ask your school administrator to update the parent profile.</div>}<div className="student-grid"><Panel title="School updates" link="All updates" onClick={() => onNavigate('updates')}><div className="announcement-list">{updates.length ? updates.slice(0, 4).map((item) => <AnnouncementRow key={item.id} item={item} />) : <p className="quiet-empty">School announcements will appear here.</p>}</div></Panel><Panel title="Upcoming tests & examinations" link="View schedule" onClick={() => onNavigate('schedule')}><div className="announcement-list">{assessments.length ? assessments.slice(0, 4).map((item) => <div className="list-row" key={item.id}><span className="list-icon blue"><CalendarDays size={16} /></span><span className="list-main"><strong>{item.kind}: {item.title}</strong><small>{item.subject} · {formattedDate(item.date)}</small></span></div>) : <p className="quiet-empty">No upcoming tests or examinations are scheduled.</p>}</div></Panel></div></>;
+  return <>
+    <div className="student-welcome"><div><span className="eyebrow">FAMILY & SCHOOL UPDATES</span><h2>Welcome, {user.name}</h2><p>{children.length ? `${children.length} linked ${children.length === 1 ? 'child' : 'children'}` : 'Your family and school updates workspace'}</p></div><span className="welcome-mark"><Users size={24} /></span></div>
+    {children.length ? <div className="metric-grid compact-metrics">{children.map((student) => <article className="metric-card" key={student.id}><span className="metric-icon green"><GraduationCap size={18} /></span><span className="metric-label">Linked student</span><strong>{student.name}</strong><small>{student.className || 'Class not assigned'}</small><small>{workspace.attendance.filter((item) => item.studentId === student.id && item.date.startsWith(todayKey().slice(0, 7))).length} attendance records this month</small></article>)}</div> : <div className="notice-banner"><CircleHelp size={16} />No student is linked to this parent account yet. Ask your school administrator to update the parent profile.</div>}
+    {children.length > 0 && <Panel title="Children's ID cards" className="student-access-panel"><p>{idCardPrice > 0 ? `School ID card price: ${money(idCardPrice, workspace.profile.currency)} per student.` : 'Student ID cards are available at no charge.'}</p>{demoAccessLocalOnly && <small>Demo access is saved on this device only.</small>}<div className="result-save-actions">{children.map((student) => {
+      const scope = `admission:${String(student.admissionNumber || '').toUpperCase()}`;
+      const granted = idCardPrice <= 0 || idCardGrants.some((grant) => grant.feature === 'id_card' && grant.scope_key === scope);
+      return <button key={student.id} className="button-primary" type="button" disabled={demoAccessBusy} onClick={() => onParentIdCard(student)}>{demoAccessBusy ? 'Unlocking…' : `${granted ? 'View' : 'Unlock'} ID card · ${student.name}`}</button>;
+    })}</div></Panel>}
+    <div className="student-grid">
+      <Panel title="School updates" link="All updates" onClick={() => onNavigate('updates')}><div className="announcement-list">{updates.length ? updates.slice(0, 4).map((item) => <AnnouncementRow key={item.id} item={item} />) : <p className="quiet-empty">School announcements will appear here.</p>}</div></Panel>
+      <Panel title="Upcoming tests & examinations" link="View schedule" onClick={() => onNavigate('schedule')}><div className="announcement-list">{assessments.length ? assessments.slice(0, 4).map((item) => <div className="list-row" key={item.id}><span className="list-icon blue"><CalendarDays size={16} /></span><span className="list-main"><strong>{item.kind}: {item.title}</strong><small>{item.subject}  ·  {formattedDate(item.date)}</small></span></div>) : <p className="quiet-empty">No upcoming tests or examinations are scheduled.</p>}</div></Panel>
+      <Panel title="Children's results" link="View report cards" onClick={() => onNavigate('results')}><p className="quiet-empty">View published report cards for your linked children.</p></Panel>
+    </div>
+    {cbtResults.length > 0 && <Panel title="Children's CBT results" className="table-panel"><PeopleTable headings={['Student', 'Exam', 'Score', 'Submitted']} rows={cbtResults.map((attempt) => [attempt.student_name, workspace.cbtExams.find((exam) => exam.id === attempt.exam_id)?.title || 'CBT exam', `${attempt.score}/${attempt.total_questions}`, new Date(attempt.submitted_at).toLocaleString()])} /></Panel>}
+  </>;
 }
-function PeoplePage({ workspace, query, setQuery, user, onAdd, onResetPassword, onMark }) {
+function MemberProfileDialog({ profile, role, workspace, user, onClose, onSave }) {
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [avatarPreview, setAvatarPreview] = useState(profile.avatarUrl || '');
+  const [avatarDataUri, setAvatarDataUri] = useState(profile.avatarUrl || '');
+  const allSubjects = [...new Set([
+    ...COMMON_SUBJECTS,
+    ...workspace.classTimetable.map((item) => item.subject),
+    ...workspace.scheduledAssessments.map((item) => item.subject),
+  ].map((subject) => String(subject || '').trim()).filter(Boolean))].sort();
+  const submit = async (event) => {
+    event.preventDefault();
+    setError('');
+    setSaving(true);
+    try {
+      const form = new FormData(event.currentTarget);
+      const linkedStudentAdmissionNumbers = role === 'parent' ? form.getAll('linkedStudentAdmissionNumbers').map((item) => String(item).toUpperCase()) : [];
+      if (role === 'parent' && !linkedStudentAdmissionNumbers.length) throw new Error('Assign at least one child to this parent.');
+      await onSave({
+        name: String(form.get('name') || '').trim(),
+        phone: String(form.get('phone') || '').trim(),
+        gender: role === 'student' ? String(form.get('gender') || '') : '',
+        dateOfBirth: role === 'student' ? String(form.get('dateOfBirth') || '') : '',
+        stateOfOrigin: role === 'student' ? String(form.get('stateOfOrigin') || '') : '',
+        className: role === 'student' ? String(form.get('className') || '') : '',
+        subjects: role === 'student' ? form.getAll('subjects').map(String) : [],
+        parentName: role === 'student' ? String(form.get('parentName') || '').trim() : '',
+        parentPhone: role === 'student' ? String(form.get('parentPhone') || '').trim() : '',
+        linkedStudentAdmissionNumbers,
+        avatarUrl: avatarDataUri,
+      });
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Could not update this profile.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const selectPhoto = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      setError(file.size > 5 * 1024 * 1024 ? 'Choose a photo smaller than 5 MB.' : 'Choose a JPEG, PNG, or WebP photo.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setAvatarPreview(String(reader.result || ''));
+      setAvatarDataUri(String(reader.result || ''));
+    };
+    reader.readAsDataURL(file);
+  };
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal-card" role="dialog" aria-modal="true"><header className="modal-header"><div><span className="eyebrow">MEMBER PROFILE</span><h2>{role === 'student' ? 'Student profile' : 'Parent / guardian profile'}</h2></div><button className="icon-button" type="button" onClick={onClose}><X size={19} /></button></header><form className="modal-form" onSubmit={submit}><div className="modal-fields">
+    {role === 'student' && <label>Profile photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectPhoto} /></label>}
+    {role === 'student' && avatarPreview && <img className="member-profile-preview" src={avatarPreview} alt={profile.name} />}
+    <label>Full name<input name="name" defaultValue={profile.name || ''} required /></label>
+    {role === 'student' ? <>
+      <label>Admission number<input value={profile.admissionNumber || ''} readOnly /></label>
+      <label>Gender<select name="gender" defaultValue={profile.gender || ''} required><option value="" disabled>Select gender</option><option>Male</option><option>Female</option></select></label>
+      <label>Date of birth<input name="dateOfBirth" type="date" defaultValue={profile.dateOfBirth || ''} required /></label>
+      <label>State of origin<input name="stateOfOrigin" defaultValue={profile.stateOfOrigin || ''} required /></label>
+      <label>Class<select name="className" defaultValue={profile.className || ''} required><option value="" disabled>Select class</option>{workspace.classes.map((item) => <option key={item.id} value={classLabel(item)}>{classLabel(item)}</option>)}</select></label>
+      <fieldset className="class-checkbox-field"><legend>Subjects the student will do</legend>{allSubjects.map((subject) => <label key={subject}><input type="checkbox" name="subjects" value={subject} defaultChecked={(profile.subjects || []).includes(subject)} />{subject}</label>)}</fieldset>
+      <label>Parent / guardian name<input name="parentName" defaultValue={profile.parentName || ''} required /></label>
+      <label>Parent phone number<input name="parentPhone" defaultValue={profile.parentPhone || ''} required /></label>
+    </> : <>
+      <label>Email address<input value={profile.email || ''} readOnly /></label>
+      <label>Phone number<input name="phone" defaultValue={profile.phone || ''} required /></label>
+      <fieldset className="class-checkbox-field"><legend>Assigned children</legend>{workspace.students.map((student) => <label key={student.id}><input type="checkbox" name="linkedStudentAdmissionNumbers" value={student.admissionNumber} defaultChecked={(profile.studentAdmissionNumbers || [profile.studentAdmissionNumber]).includes(student.admissionNumber)} />{student.name} · {student.className}</label>)}</fieldset>
+    </>}
+  </div>{error && <div className="form-alert" role="alert">{error}</div>}<div className="modal-actions"><button type="button" className="button-secondary" onClick={onClose}>Cancel</button><button className="button-primary" disabled={saving}>{saving ? 'Saving…' : 'Save profile'}</button></div></form></section></div>;
+}
+
+function PeoplePage({ workspace, query, setQuery, user, onAdd, onUpdate, onDelete }) {
   const [tab, setTab] = useState('students');
+  const [profileMember, setProfileMember] = useState(null);
   const search = query.trim().toLowerCase();
   const teacherProfile = user.role === 'teacher' && workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
   const teacherClasses = new Set(workspace.classes.filter((item) => teacherProfile?.classIds?.includes(item.id)).map((item) => classLabel(item).trim().toLowerCase()));
   const directoryStudents = user.role === 'teacher' ? workspace.students.filter((item) => teacherClasses.has((item.className || '').trim().toLowerCase())) : workspace.students;
-  const students = directoryStudents.filter((item) => `${item.name} ${item.admissionNumber} ${item.className}`.toLowerCase().includes(search));
+  const students = directoryStudents.filter((item) => `${item.name} ${item.admissionNumber} ${item.className} ${item.gender || ''} ${(item.subjects || []).join(' ')}`.toLowerCase().includes(search));
   const staff = workspace.staff.filter((item) => `${item.name} ${item.email} ${item.role}`.toLowerCase().includes(search));
   const canEdit = ['admin', 'super-admin'].includes(user.role);
-  const canResetPassword = user.role === 'admin';
+  const canManageProfiles = canEdit || user.role === 'teacher';
+  const canAddStudent = canEdit || (user.role === 'teacher'
+    && teacherProfile?.teacherType === 'class'
+    && (teacherProfile.classIds || []).length > 0);
   const filteredStaff = staff.filter((item) => item.role === (tab === 'teachers' ? 'teacher' : 'parent'));
   const addLabel = tab === 'students' ? 'student' : tab === 'teachers' ? 'teacher' : 'parent';
   const tabs = [
-    ['students', `Students · ${students.length}`],
-    ['teachers', `Teachers · ${staff.filter((item) => item.role === 'teacher').length}`],
-    ['parents', `Parents · ${staff.filter((item) => item.role === 'parent').length}`],
+    ['students', `Students  ·  ${students.length}`],
+    ...(canEdit ? [['teachers', `Teachers  ·  ${staff.filter((item) => item.role === 'teacher').length}`]] : []),
+    ['parents', `Parents  ·  ${staff.filter((item) => item.role === 'parent').length}`],
   ];
   return <>
-    <PageHeading eyebrow="SCHOOL DIRECTORY" title="People" description="Manage students, teachers, and parents in your school." actions={canEdit && <PrimaryButton onClick={() => onAdd(addLabel)}>Add {addLabel}</PrimaryButton>} />
+    <PageHeading eyebrow="SCHOOL DIRECTORY" title="People" description="Manage students, teachers, and parents in your school." actions={(canEdit || (tab === 'students' && canAddStudent)) && <PrimaryButton onClick={() => onAdd(addLabel)}>Add {addLabel}</PrimaryButton>} />
+    {user.classParentsUnavailable && <div className="notice-banner"><CircleHelp size={16} />The parent directory is unavailable because its database function is missing. Apply the latest database migrations and reload this page.</div>}
     <div className="toolbar">
       <div className="segmented-tabs">{tabs.map(([key, label]) => <button key={key} className={tab === key ? 'selected' : ''} onClick={() => setTab(key)}>{label}</button>)}</div>
       <label className="search-box"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search people" /></label>
@@ -675,63 +1335,770 @@ function PeoplePage({ workspace, query, setQuery, user, onAdd, onResetPassword, 
     <Panel title={tab === 'students' ? 'Students' : tab === 'teachers' ? 'Teachers' : 'Parents'} className="table-panel">
       {tab === 'students'
         ? students.length
-          ? <PeopleTable headings={['Student', 'Admission number', 'Class', 'Parent / guardian', 'Status', ...(canResetPassword ? ['Account'] : [])]} rows={students.map((item) => [
+          ? <PeopleTable headings={['Student', 'Admission number', 'Gender', 'Class', 'Subjects', 'Parent / guardian', 'Status', ...(canManageProfiles ? ['Actions'] : [])]} rows={students.map((item) => [
             <span className="person-cell"><i className="table-avatar avatar-green">{item.name.slice(0, 1)}</i><strong>{item.name}</strong></span>,
             item.admissionNumber,
+            item.gender || '—',
             item.className,
+            item.subjects?.length ? item.subjects.join(', ') : '—',
             item.parentName || '—',
             <span className="status-tag status-active">{item.status || 'Active'}</span>,
-            ...(canResetPassword ? [<button className="text-link" onClick={() => onResetPassword(item)}>Reset password</button>] : []),
+            ...(canManageProfiles ? [<div className="row-actions"><button className="text-link" onClick={() => setProfileMember({ member: item, role: 'student' })}>View / edit</button>{canEdit && <button className="text-link delete-link" onClick={() => onDelete(item, 'student')}><Trash2 size={14} />Delete</button>}</div>] : []),
           ])} />
           : <EmptyState title="No students added" text="Add a student to start building your school register." action={canEdit ? 'Add a student' : ''} onClick={() => onAdd('student')} />
         : filteredStaff.length
-          ? <PeopleTable headings={[tab === 'teachers' ? 'Teacher' : 'Parent / guardian', 'Email address', 'Phone', 'Status']} rows={filteredStaff.map((item) => [
+          ? <PeopleTable headings={[tab === 'teachers' ? 'Teacher' : 'Parent / guardian', 'Email address', 'Phone', 'Status', ...(canManageProfiles ? ['Actions'] : [])]} rows={filteredStaff.map((item) => [
             <span className="person-cell"><i className="table-avatar avatar-blue">{item.name.slice(0, 1)}</i><strong>{item.name}</strong></span>,
             item.email,
             item.phone || '—',
             <span className="status-tag status-active">{item.status || 'Active'}</span>,
+            ...(canManageProfiles
+              ? [<div className="row-actions">
+                  {item.role === 'parent' && <button className="text-link" onClick={() => setProfileMember({ member: item, role: 'parent' })}>View / edit</button>}
+                  {canEdit && <button className="text-link delete-link" onClick={() => onDelete(item, item.role)}><Trash2 size={14} />Delete</button>}
+                </div>]
+              : []),
           ])} />
           : <EmptyState title={`No ${tab} added`} text={`School ${tab} will appear here once they have been added.`} action={canEdit ? `Add a ${tab === 'teachers' ? 'teacher' : 'parent'}` : ''} onClick={() => onAdd(tab === 'teachers' ? 'teacher' : 'parent')} />}
     </Panel>
+    {profileMember && <MemberProfileDialog
+      profile={profileMember.member}
+      role={profileMember.role}
+      workspace={workspace}
+      user={user}
+      onClose={() => setProfileMember(null)}
+      onSave={async (update) => {
+        await onUpdate({
+          authUid: profileMember.member.authUid || profileMember.member.id,
+          memberId: profileMember.member.id,
+          role: profileMember.role,
+          ...update,
+        });
+        setProfileMember(null);
+      }}
+    />}
   </>;
 }
 function PeopleTable({ headings, rows }) { return <div className="table-scroll"><table><thead><tr>{headings.map((item) => <th key={item}>{item}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table></div>; }
 function ClassesPage({ workspace, onAdd }) {
-  return <><PageHeading eyebrow="ACADEMICS" title="Classes" description="Organize class groups and keep student assignments up to date." actions={<PrimaryButton onClick={onAdd}>Add a class</PrimaryButton>} /><div className="metric-grid compact-metrics"><MetricCard label="Classes" value={workspace.classes.length} note="Across all school sections" icon={BookOpen} tone="blue" /><MetricCard label="Assigned students" value={workspace.students.filter((item) => item.className).length} note="Students with a class" icon={GraduationCap} tone="green" /><MetricCard label="Teachers" value={workspace.staff.filter((item) => item.role === 'teacher').length} note="School teaching staff" icon={Users} tone="amber" /></div><Panel title="Class register" className="table-panel">{workspace.classes.length ? <PeopleTable headings={['Class', 'School section', 'Students', 'Capacity', 'Status']} rows={workspace.classes.map((schoolClass) => [<span className="person-cell"><i className="table-avatar avatar-blue"><BookOpen size={15} /></i><strong>{classLabel(schoolClass)}</strong></span>, schoolClass.stage || '—', workspace.students.filter((student) => student.className?.toLowerCase() === classLabel(schoolClass).toLowerCase()).length, schoolClass.capacity || '—', <span className="status-tag status-active">{schoolClass.status || 'Active'}</span>])} /> : <EmptyState title="No classes set up" text="Create class groups before registering students and planning timetables." action="Add a class" onClick={onAdd} />}</Panel></>;
+  return <><PageHeading eyebrow="ACADEMICS" title="Classes" description="Organize class groups and keep student assignments up to date." actions={<PrimaryButton onClick={onAdd}>Add a class</PrimaryButton>} /><div className="metric-grid compact-metrics"><MetricCard label="Classes" value={workspace.classes.length} note="Across all school sections" icon={BookOpen} tone="blue" /><MetricCard label="Assigned students" value={workspace.students.filter((item) => item.className).length} note="Students with a class" icon={GraduationCap} tone="green" /><MetricCard label="Teachers" value={workspace.staff.filter((item) => item.role === 'teacher').length} note="School teaching staff" icon={Users} tone="amber" /></div><Panel title="Class register" className="table-panel">{workspace.classes.length ? <PeopleTable headings={['Class', 'School section', 'Students', 'Capacity', 'Status']} rows={workspace.classes.map((schoolClass) => [<span className="person-cell"><i className="table-avatar avatar-blue"><BookOpen size={15} /></i><strong>{classLabel(schoolClass)}</strong></span>, schoolClass.stage || '”', workspace.students.filter((student) => student.className?.toLowerCase() === classLabel(schoolClass).toLowerCase()).length, schoolClass.capacity || '”', <span className="status-tag status-active">{schoolClass.status || 'Active'}</span>])} /> : <EmptyState title="No classes set up" text="Create class groups before registering students and planning timetables." action="Add a class" onClick={onAdd} />}</Panel></>;
 }
-function AttendancePage({ workspace, user, onMark }) {
-  const canMark = ['admin', 'super-admin', 'teacher'].includes(user.role);
+function AttendancePage({ workspace, user, onMark, onMarkStaff }) {
   const teacherProfile = user.role === 'teacher' && workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
+  const canMark = user.role === 'teacher' && teacherProfile?.teacherType === 'class';
+  const canMarkStaff = ['admin', 'super-admin'].includes(user.role);
+  const [tab, setTab] = useState('students');
+  const [selectedDate, setSelectedDate] = useState(todayKey());
+  const [studentSearch, setStudentSearch] = useState('');
+  const [selectedClassId, setSelectedClassId] = useState(user.role === 'teacher' ? teacherProfile?.classIds?.[0] || 'all' : 'all');
+  const availableClasses = workspace.classes.filter((item) => user.role !== 'teacher' || teacherProfile?.classIds?.includes(item.id));
   const teacherClasses = new Set(workspace.classes.filter((item) => teacherProfile?.classIds?.includes(item.id)).map((item) => classLabel(item).trim().toLowerCase()));
-  const parentProfile = user.role === 'parent' && workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
-  const linkedAdmissionNumber = user.role === 'student' ? user.admissionNumber : parentProfile?.studentAdmissionNumber;
-  const visibleStudents = user.role === 'teacher'
+  const linkedAdmissionNumbers = user.role === 'student' ? [user.admissionNumber] : user.role === 'parent' ? user.linkedStudentAdmissionNumbers || [] : [];
+  const roleStudents = user.role === 'teacher'
     ? workspace.students.filter((item) => teacherClasses.has((item.className || '').trim().toLowerCase()))
-    : linkedAdmissionNumber
-      ? workspace.students.filter((item) => item.admissionNumber === linkedAdmissionNumber)
+    : linkedAdmissionNumbers.length
+      ? workspace.students.filter((item) => linkedAdmissionNumbers.some((number) => number.toUpperCase() === item.admissionNumber.toUpperCase()))
       : ['admin', 'super-admin'].includes(user.role) ? workspace.students : [];
+  const selectedClass = workspace.classes.find((item) => item.id === selectedClassId);
+  const searchTerm = studentSearch.trim().toLowerCase();
+  const visibleStudents = roleStudents.filter((student) => selectedClassId === 'all'
+    || !selectedClassId
+    || classLabel(selectedClass || {}).trim().toLowerCase() === String(student.className || '').trim().toLowerCase())
+    .filter((student) => user.role !== 'admin' || !searchTerm
+      || `${student.name} ${student.admissionNumber} ${student.className || ''}`.toLowerCase().includes(searchTerm));
   const visibleStudentIds = new Set(visibleStudents.map((item) => item.id));
-  const todayRecords = workspace.attendance.filter((item) => item.date === todayKey() && visibleStudentIds.has(item.studentId));
-  workspace = { ...workspace, students: visibleStudents };
-  return <><PageHeading eyebrow="DAILY REGISTER" title="Attendance" description={`School attendance · ${formattedDate(todayKey())}`} actions={<span className="live-pill"><i /> TODAY</span>} /><div className="metric-grid compact-metrics"><MetricCard label="Present" value={todayRecords.filter((item) => item.status === 'Present').length} note="Marked present today" icon={Check} tone="green" /><MetricCard label="Absent" value={todayRecords.filter((item) => item.status === 'Absent').length} note="Marked absent today" icon={X} tone="coral" /><MetricCard label="Not marked" value={Math.max(0, workspace.students.length - todayRecords.length)} note="Awaiting attendance" icon={ClipboardCheck} tone="amber" /></div><Panel title="Student attendance" className="table-panel">{workspace.students.length ? <div className="table-scroll"><table><thead><tr><th>Student</th><th>Admission number</th><th>Class</th><th>Today</th>{canMark && <th>Update status</th>}</tr></thead><tbody>{workspace.students.map((student) => { const record = todayRecords.find((item) => item.studentId === student.id); return <tr key={student.id}><td><span className="person-cell"><i className="table-avatar avatar-green">{student.name.slice(0, 1)}</i><strong>{student.name}</strong></span></td><td>{student.admissionNumber}</td><td>{student.className || '—'}</td><td>{record ? <span className={`status-tag ${record.status === 'Present' ? 'status-active' : record.status === 'Absent' ? 'status-danger' : 'status-info'}`}>{record.status}</span> : <span className="status-tag status-pending">Not marked</span>}</td>{canMark && <td><div className="attendance-actions">{['Present', 'Absent', 'Late', 'Excused'].map((status) => <button key={status} className={`attendance-chip ${record?.status === status ? 'chosen' : ''}`} onClick={() => onMark(student, status)}>{status}</button>)}</div></td>}</tr>; })}</tbody></table></div> : <EmptyState title="Your register is ready" text="Add students to this school workspace to start recording daily attendance." />}</Panel><div className="attendance-legend"><span><i className="legend-dot dot-green" /> Present</span><span><i className="legend-dot dot-red" /> Absent</span><span><i className="legend-dot dot-amber" /> Late</span><span><i className="legend-dot dot-blue" /> Excused</span></div></>;
+  const dateRecords = workspace.attendance.filter((item) => item.date === selectedDate && item.kind !== 'staff' && visibleStudentIds.has(item.studentId));
+  const visibleStaff = workspace.staff.filter((item) => item.role === 'teacher');
+  const dateStaffRecords = workspace.attendance.filter((item) => item.kind === 'staff' && item.date === selectedDate);
+  const staffTab = tab === 'staff';
+  const dateRows = staffTab ? dateStaffRecords : dateRecords;
+  const rowCount = staffTab ? visibleStaff.length : visibleStudents.length;
+  return <>
+    <PageHeading eyebrow="DAILY REGISTER" title="Attendance" description="Daily attendance broadsheet for administrators and teachers." actions={<div className="attendance-filters">{user.role === 'admin' && !staffTab && <label className="search-box attendance-student-search"><Search size={16} /><input value={studentSearch} onChange={(event) => setStudentSearch(event.target.value)} placeholder="Search student name" /></label>}{(user.role === 'admin' || (user.role === 'teacher' && availableClasses.length > 1)) && <label className="attendance-date-picker">Class<select value={selectedClassId} onChange={(event) => setSelectedClassId(event.target.value)}>{user.role === 'admin' && <option value="all">All classes</option>}{availableClasses.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>}<label className="attendance-date-picker">Record date<input type="date" value={selectedDate} max={todayKey()} onChange={(event) => setSelectedDate(event.target.value)} /></label></div>} />
+    {canMarkStaff && <div className="segmented-tabs section-tabs"><button className={!staffTab ? 'selected' : ''} onClick={() => setTab('students')}>Student attendance</button><button className={staffTab ? 'selected' : ''} onClick={() => setTab('staff')}>Teacher attendance</button></div>}
+    <div className="metric-grid compact-metrics">
+      <MetricCard label="Present" value={dateRows.filter((item) => item.status === 'Present').length} note={formattedDate(selectedDate)} icon={Check} tone="green" />
+      <MetricCard label="Absent" value={dateRows.filter((item) => item.status === 'Absent').length} note={formattedDate(selectedDate)} icon={X} tone="coral" />
+      <MetricCard label="Not marked" value={Math.max(0, rowCount - dateRows.length)} note="Awaiting attendance" icon={ClipboardCheck} tone="amber" />
+    </div>
+    {staffTab ? <Panel title={`Teacher attendance  ·  ${formattedDate(selectedDate)}`} className="table-panel">
+      {visibleStaff.length ? <div className="table-scroll"><table><thead><tr><th>Teacher</th><th>Staff ID</th><th>Status</th><th>Time marked</th>{canMarkStaff && <th>Update status</th>}</tr></thead><tbody>{visibleStaff.map((teacher) => {
+        const record = dateStaffRecords.find((item) => item.staffId === (teacher.authUid || teacher.id));
+        return <tr key={teacher.id}><td><span className="person-cell"><i className="table-avatar avatar-blue">{teacher.name.slice(0, 1)}</i><strong>{teacher.name}</strong></span></td><td>{teacher.staffId || '”'}</td><td>{record ? <span className={`status-tag ${record.status === 'Present' ? 'status-active' : record.status === 'Absent' ? 'status-danger' : 'status-info'}`}>{record.status}</span> : <span className="status-tag status-pending">Not marked</span>}</td><td>{formattedTime(record?.markedAt)}</td>{canMarkStaff && <td><div className="attendance-actions">{['Present', 'Absent', 'Late', 'Excused'].map((status) => <button key={status} className={`attendance-chip ${record?.status === status ? 'chosen' : ''}`} onClick={() => onMarkStaff(teacher, status, selectedDate)}>{status}</button>)}</div></td>}</tr>;
+      })}</tbody></table></div> : <EmptyState title="No teachers added" text="Add teachers to take their daily attendance." />}
+    </Panel> : <Panel title={`Student attendance broadsheet  ·  ${formattedDate(selectedDate)}`} className="table-panel">
+      {visibleStudents.length ? <div className="table-scroll"><table><thead><tr><th>Student</th><th>Admission number</th><th>Class</th><th>Status</th><th>Time marked</th>{canMark && <th>Update status</th>}</tr></thead><tbody>{visibleStudents.map((student) => {
+        const record = dateRecords.find((item) => item.studentId === student.id);
+        return <tr key={student.id}><td><span className="person-cell"><i className="table-avatar avatar-green">{student.name.slice(0, 1)}</i><strong>{student.name}</strong></span></td><td>{student.admissionNumber}</td><td>{student.className || '”'}</td><td>{record ? <span className={`status-tag ${record.status === 'Present' ? 'status-active' : record.status === 'Absent' ? 'status-danger' : 'status-info'}`}>{record.status}</span> : <span className="status-tag status-pending">Not marked</span>}</td><td>{formattedTime(record?.markedAt)}</td>{canMark && <td><div className="attendance-actions">{['Present', 'Absent', 'Late', 'Excused'].map((status) => <button key={status} className={`attendance-chip ${record?.status === status ? 'chosen' : ''}`} onClick={() => onMark(student, status, selectedDate)}>{status}</button>)}</div></td>}</tr>;
+      })}</tbody></table></div> : <EmptyState title={user.role === 'admin' && searchTerm ? 'No matching students' : 'Your register is ready'} text={user.role === 'admin' && searchTerm ? 'Try another student name, admission number, or class.' : 'Add students to this school workspace to start recording daily attendance.'} />}
+    </Panel>}
+    <div className="attendance-legend"><span><i className="legend-dot dot-green" /> Present</span><span><i className="legend-dot dot-red" /> Absent</span><span><i className="legend-dot dot-amber" /> Late</span><span><i className="legend-dot dot-blue" /> Excused</span></div>
+  </>;
 }
 function SchedulePage({ workspace, onAdd, user }) {
   const [tab, setTab] = useState('timetable');
-  const isStudent = user.role === 'student';
   const student = workspace.students.find((item) => item.admissionNumber === user.admissionNumber) || user;
   const studentClass = workspace.classes.find((item) => classLabel(item).toLowerCase() === String(student.className || '').toLowerCase());
-  const timetable = workspace.classTimetable.filter((item) => !isStudent || item.classId === studentClass?.id).slice().sort((a, b) => ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].indexOf(a.day) - ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].indexOf(b.day) || a.startTime.localeCompare(b.startTime));
-  const assessments = workspace.scheduledAssessments.filter((item) => !isStudent || item.classId === studentClass?.id).slice().sort((a, b) => a.date.localeCompare(b.date));
-  return <><PageHeading eyebrow="ACADEMIC PLANNING" title="Timetable & assessments" description="Keep class periods, tests, and school deadlines in one place." actions={!isStudent && <PrimaryButton onClick={() => onAdd(tab === 'timetable' ? 'period' : 'assessment')}>Add {tab === 'timetable' ? 'period' : 'assessment'}</PrimaryButton>} /><div className="segmented-tabs section-tabs"><button className={tab === 'timetable' ? 'selected' : ''} onClick={() => setTab('timetable')}>Class timetable</button><button className={tab === 'assessments' ? 'selected' : ''} onClick={() => setTab('assessments')}>Tests & examinations</button></div>{tab === 'timetable' ? <Panel title="Weekly periods" className="table-panel">{timetable.length ? <PeopleTable headings={['Day', 'Time', 'Class', 'Subject', 'Teacher']} rows={timetable.map((item) => [item.day, `${item.startTime} – ${item.endTime}`, item.className || classLabel(workspace.classes.find((schoolClass) => schoolClass.id === item.classId) || {}), item.subject, item.teacherName || '—'])} /> : <EmptyState title="No timetable periods yet" text="Plan your class timetable by adding a subject, class, teacher, and time." action={isStudent ? '' : 'Add a period'} onClick={() => onAdd('period')} />}</Panel> : <Panel title="Scheduled tests & examinations" className="table-panel">{assessments.length ? <PeopleTable headings={['Assessment', 'Class', 'Subject', 'Date', 'Time']} rows={assessments.map((item) => [`${item.kind}: ${item.title}`, classLabel(workspace.classes.find((schoolClass) => schoolClass.id === item.classId) || {}), item.subject, formattedDate(item.date), item.startTime || '—'])} /> : <EmptyState title="No upcoming assessments" text="Add tests and examinations for your classes." action={isStudent ? '' : 'Add an assessment'} onClick={() => onAdd('assessment')} />}</Panel>}</>;
+  const teacherProfile = user.role === 'teacher' && workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
+  const teacherClassIds = teacherProfile?.classIds || [];
+  const classLevel = (schoolClass) => /junior|senior|secondary/i.test(`${schoolClass?.stage || ''} ${schoolClass?.name || ''}`) ? 'Secondary' : 'Primary';
+  const preferredClass = user.role === 'student'
+    ? studentClass
+    : user.role === 'teacher'
+      ? workspace.classes.find((item) => teacherClassIds.includes(item.id))
+      : workspace.classes.find((item) => classLevel(item) === 'Primary');
+  const [schoolLevel, setSchoolLevel] = useState(classLevel(preferredClass));
+  const [selectedClassId, setSelectedClassId] = useState(preferredClass?.id || '');
+  const canSetTimetable = user.role === 'admin';
+  const canSetAssessment = user.role === 'teacher';
+  const availableClasses = workspace.classes.filter((item) => classLevel(item) === schoolLevel
+    && (user.role !== 'teacher' || teacherClassIds.includes(item.id))
+    && (user.role !== 'student' || item.id === studentClass?.id));
+  const hasLevelClasses = (level) => workspace.classes.some((item) => classLevel(item) === level
+    && (user.role !== 'teacher' || teacherClassIds.includes(item.id))
+    && (user.role !== 'student' || item.id === studentClass?.id));
+  const inTeacherScope = (item) => user.role !== 'teacher' || Boolean(teacherProfile && teacherClassIds.includes(item.classId)
+    && (teacherProfile.teacherType !== 'subject' || (item.periodType && item.periodType !== 'Lesson') || teacherProfile.subjects?.includes(item.subject)));
+  const timetable = workspace.classTimetable.filter((item) => item.classId === selectedClassId && inTeacherScope(item)).slice().sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const periodsByTime = [...new Set(timetable.map((item) => `${item.startTime}|${item.endTime}`))]
+    .sort((first, second) => first.split('|')[0].localeCompare(second.split('|')[0]));
+  const assessments = workspace.scheduledAssessments.filter((item) => (user.role !== 'student' || item.classId === studentClass?.id) && inTeacherScope(item)).slice().sort((a, b) => a.date.localeCompare(b.date));
+  const canAdd = tab === 'timetable' ? canSetTimetable : canSetAssessment;
+  const selectLevel = (level) => {
+    setSchoolLevel(level);
+    const firstClass = workspace.classes.find((item) => classLevel(item) === level
+      && (user.role !== 'teacher' || teacherClassIds.includes(item.id))
+      && (user.role !== 'student' || item.id === studentClass?.id));
+    setSelectedClassId(firstClass?.id || '');
+  };
+  return <>
+    <PageHeading eyebrow="ACADEMIC PLANNING" title="Timetable & assessments" description="Browse the weekly timetable by school level and class. Administrators publish periods; teachers schedule assessments." actions={<>{tab === 'timetable' && <button className="button-secondary" type="button" onClick={() => printPage('print-timetable')}><Printer size={15} />Print timetable</button>}{canAdd && <PrimaryButton onClick={() => onAdd(tab === 'timetable' ? 'period' : 'assessment')}>{tab === 'timetable' ? 'Set timetable' : 'Add assessment'}</PrimaryButton>}</>} />
+    <div className="segmented-tabs section-tabs"><button className={tab === 'timetable' ? 'selected' : ''} onClick={() => setTab('timetable')}>Class timetable</button><button className={tab === 'assessments' ? 'selected' : ''} onClick={() => setTab('assessments')}>Tests & examinations</button></div>
+    {tab === 'timetable' ? <>
+      <div className="timetable-controls">
+        <div className="segmented-tabs section-tabs"><button className={schoolLevel === 'Primary' ? 'selected' : ''} disabled={!hasLevelClasses('Primary')} onClick={() => selectLevel('Primary')}>Primary</button><button className={schoolLevel === 'Secondary' ? 'selected' : ''} disabled={!hasLevelClasses('Secondary')} onClick={() => selectLevel('Secondary')}>Secondary</button></div>
+        <label className="timetable-class-select">Class<select value={selectedClassId} onChange={(event) => setSelectedClassId(event.target.value)}><option value="">Select a class</option>{availableClasses.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>
+      </div>
+      {selectedClassId && periodsByTime.length
+        ? <Panel title={`${schoolLevel}  ·  ${classLabel(workspace.classes.find((item) => item.id === selectedClassId) || {})}`} className="table-panel timetable-sheet-panel">
+          <div className="timetable-sheet-scroll"><table className="timetable-sheet"><thead><tr><th>Time / period</th>{WEEK_DAYS.map((day) => <th key={day}>{day}</th>)}</tr></thead><tbody>{periodsByTime.map((periodKey, index) => {
+            const [startTime, endTime] = periodKey.split('|');
+            return <tr key={periodKey}><th scope="row"><span>Period {index + 1}</span><small>{startTime} â€“ {endTime}</small></th>{WEEK_DAYS.map((day) => {
+              const period = timetable.find((item) => item.day === day && item.startTime === startTime && item.endTime === endTime);
+              return <td key={day}>{period ? <div className={`timetable-sheet-entry ${period.periodType && period.periodType !== 'Lesson' ? 'timetable-special-entry' : ''}`}><strong>{period.periodType === 'Other' ? period.subject : period.periodType && period.periodType !== 'Lesson' ? period.periodType : period.subject}</strong>{period.teacherName && <small>{period.teacherName}</small>}</div> : <span className="timetable-sheet-empty">”</span>}</td>;
+            })}</tr>;
+          })}</tbody></table></div>
+        </Panel>
+        : <Panel title={`${schoolLevel} weekly timetable`} className="table-panel"><EmptyState title={selectedClassId ? 'No timetable periods yet' : 'Choose a class'} text={selectedClassId ? 'Your administrator will publish this class timetable here.' : 'Select a class to view its weekly timetable.'} action={canSetTimetable && selectedClassId ? 'Set timetable' : ''} onClick={() => onAdd('period')} /></Panel>}
+    </> : <Panel title="Scheduled tests & examinations" className="table-panel">{assessments.length ? <PeopleTable headings={['Assessment', 'Class', 'Subject', 'Date', 'Time']} rows={assessments.map((item) => [`${item.kind}: ${item.title}`, classLabel(workspace.classes.find((schoolClass) => schoolClass.id === item.classId) || {}), item.subject, formattedDate(item.date), item.startTime || '”'])} /> : <EmptyState title="No upcoming assessments" text="Teachers can schedule tests and examinations for their assigned classes." action={canSetAssessment ? 'Add an assessment' : ''} onClick={() => onAdd('assessment')} />}</Panel>}
+  </>;
+}
+function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = false, accessLoading = false, accessBusy = false, onDemoUnlock }) {
+  const teacherProfile = user.role === 'teacher'
+    ? workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email) || user.teacherProfile
+    : null;
+  const student = workspace.students.find((item) => item.authUid === user.uid || item.admissionNumber === user.admissionNumber) || user;
+  const parentAdmissionNumbers = user.role === 'parent'
+    ? [...new Set([
+      ...(Array.isArray(user.linkedStudentAdmissionNumbers) ? user.linkedStudentAdmissionNumbers : []),
+      user.linkedStudentAdmissionNumber,
+      ...workspace.students.map((item) => item.admissionNumber),
+    ].filter(Boolean).map((value) => String(value).trim().toUpperCase()))]
+    : [];
+  const [selectedParentAdmission, setSelectedParentAdmission] = useState(parentAdmissionNumbers[0] || '');
+  const studentClass = workspace.classes.find((item) => classLabel(item).toLowerCase() === String(student.className || '').toLowerCase());
+  const assignedClasses = user.role === 'teacher'
+    ? workspace.classes.filter((item) => teacherProfile?.classIds?.includes(item.id))
+    : workspace.classes;
+  const [selectedClassId, setSelectedClassId] = useState(user.role === 'student'
+    ? studentClass?.id || ''
+    : assignedClasses[0]?.id || '');
+  const [selectedStudentId, setSelectedStudentId] = useState('');
+  const [term, setTerm] = useState(workspace.profile.term || 'First term');
+  const [session, setSession] = useState(workspace.profile.session || '2026/2027');
+  const [caMaximum, setCaMaximum] = useState('40');
+  const [examMaximum, setExamMaximum] = useState('60');
+  const [results, setResults] = useState([]);
+  const [scoreDrafts, setScoreDrafts] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [saveMessage, setSaveMessage] = useState('');
+  const [classAverage, setClassAverage] = useState(null);
+  const [classAverageLoading, setClassAverageLoading] = useState(false);
+  const [classAverageError, setClassAverageError] = useState('');
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    if (user.role === 'teacher' && teacherProfile?.teacherType !== 'class') {
+      setResults([]);
+      setError('Only class teachers can enter or review student results.');
+      setLoading(false);
+      return () => { active = false; };
+    }
+    setLoading(true);
+    listStudentResults()
+      .then((items) => { if (active) { setResults(items); setError(''); } })
+      .catch((loadError) => { if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load student results.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [reload, user.role, teacherProfile?.teacherType]);
+
+  const filteredResults = useMemo(() => results.filter((item) => item.class_id === selectedClassId
+    && item.term === term && item.session === session), [results, selectedClassId, term, session]);
+  const classStudents = useMemo(() => workspace.students.filter((item) => item.className?.toLowerCase()
+    === classLabel(workspace.classes.find((schoolClass) => schoolClass.id === selectedClassId) || {}).toLowerCase())
+    .slice().sort((first, second) => first.name.localeCompare(second.name)), [workspace.students, workspace.classes, selectedClassId]);
+  const classSubjects = useMemo(() => [...new Set([
+    ...workspace.classTimetable
+      .filter((item) => item.classId === selectedClassId && (!item.periodType || item.periodType === 'Lesson'))
+      .map((item) => item.subject),
+    ...(workspace.students.find((item) => (item.authUid || item.id) === selectedStudentId)?.subjects || []),
+    ...results.filter((item) => item.class_id === selectedClassId).map((item) => item.subject),
+  ].map((item) => String(item || '').trim()).filter(Boolean))].sort(), [workspace.classTimetable, workspace.students, results, selectedClassId, selectedStudentId]);
+  const selectedStudent = classStudents.find((item) => (item.authUid || item.id) === selectedStudentId) || classStudents[0];
+  const selectedStudentKey = selectedStudent?.authUid || selectedStudent?.id || '';
+  const selectedStudentResults = filteredResults.filter((item) => item.student_id === selectedStudentKey);
+  const pendingResults = filteredResults.filter((item) => item.status === 'pending_approval');
+  const draftResults = filteredResults.filter((item) => item.status === 'draft');
+  const publishedBroadsheet = filteredResults.filter((item) => item.status === 'published');
+  const selectedParentResult = user.role === 'parent'
+    ? results.find((item) => item.status === 'published'
+      && item.admission_number?.toUpperCase() === selectedParentAdmission)
+    : null;
+  const selectedParentStudent = user.role === 'parent'
+    ? workspace.students.find((item) => item.admissionNumber?.toUpperCase() === selectedParentAdmission)
+      || (selectedParentResult ? {
+        authUid: selectedParentResult.student_id,
+        name: selectedParentResult.student_name,
+        admissionNumber: selectedParentResult.admission_number,
+        className: selectedParentResult.class_name,
+      } : null)
+    : null;
+  const reportStudent = user.role === 'parent' ? selectedParentStudent : student;
+  const reportStudentId = user.role === 'student'
+    ? user.uid
+    : user.role === 'parent'
+      ? selectedParentResult?.student_id || selectedParentStudent?.authUid || selectedParentStudent?.id || ''
+      : '';
+  const publishedResults = results.filter((item) => item.status === 'published'
+    && item.student_id === reportStudentId && item.term === term && item.session === session);
+  const resultAccessPrice = Number(workspace.profile.resultAccessPrice || 0);
+  const resultAccessGranted = user.role !== 'student' || resultAccessPrice <= 0 || accessGrants.some((grant) => grant.feature === 'results'
+    && grant.scope_key === resultAccessScopeKey(term, session));
+
+  useEffect(() => {
+    let active = true;
+    setClassAverage(null);
+    setClassAverageError('');
+    if (!['student', 'parent'].includes(user.role) || !reportStudentId || !publishedResults.length) {
+      setClassAverageLoading(false);
+      return () => { active = false; };
+    }
+
+    setClassAverageLoading(true);
+    getStudentReportClassAverage(reportStudentId, term, session)
+      .then((average) => { if (active) setClassAverage(average); })
+      .catch((averageError) => {
+        if (active) setClassAverageError(averageError instanceof Error ? averageError.message : 'Could not load the class average.');
+      })
+      .finally(() => { if (active) setClassAverageLoading(false); });
+    return () => { active = false; };
+  }, [user.role, reportStudentId, term, session, publishedResults.length]);
+
+  useEffect(() => {
+    if (!classStudents.some((item) => (item.authUid || item.id) === selectedStudentId)) {
+      setSelectedStudentId(classStudents[0]?.authUid || classStudents[0]?.id || '');
+    }
+  }, [classStudents, selectedStudentId]);
+
+  useEffect(() => {
+    const saved = new Map(selectedStudentResults.map((item) => [item.subject, item]));
+    setScoreDrafts(Object.fromEntries(classSubjects.map((classSubject) => {
+      const current = saved.get(classSubject);
+      return [classSubject, {
+        caScore: current?.ca_score ?? '',
+        examScore: current?.exam_score ?? '',
+        behaviorRating: current?.behavior_rating || 3,
+        conductRating: current?.conduct_rating || 3,
+        status: current?.status || '',
+      }];
+    })));
+    if (selectedStudentResults.length) {
+      setCaMaximum(String(selectedStudentResults[0].ca_max));
+      setExamMaximum(String(selectedStudentResults[0].exam_max));
+    }
+  }, [selectedStudentKey, selectedClassId, term, session, classSubjects, results]);
+
+  const updateScoreDraft = (classSubject, field, value) => {
+    setSaveMessage('');
+    setScoreDrafts((current) => ({ ...current, [classSubject]: { ...current[classSubject], [field]: value } }));
+  };
+
+  const saveTeacherResults = async (mode) => {
+    if (user.role !== 'teacher' || teacherProfile?.teacherType !== 'class') {
+      setError('Only class teachers can enter student results.');
+      return;
+    }
+    if (term !== workspace.profile.term || session !== workspace.profile.session) {
+      setError('Previous result periods are read-only. Return to the school’s current term and session to enter scores.');
+      return;
+    }
+    setError('');
+    setSaveMessage('');
+    setSaving(true);
+    try {
+      if (!selectedClassId || !selectedStudentKey || !term || !session) throw new Error('Choose a class, student, term, and session.');
+      const caMax = Number(caMaximum);
+      const examMax = Number(examMaximum);
+      if (!Number.isFinite(caMax) || caMax <= 0 || !Number.isFinite(examMax) || examMax <= 0) {
+        throw new Error('Maximum CA and exam scores must be greater than zero.');
+      }
+      if (!selectedStudent.authUid) throw new Error(`${selectedStudent.name} does not have a linked student account.`);
+      if (!classSubjects.length) throw new Error('No subjects are scheduled for this class. Ask the administrator to add the class subjects to the timetable.');
+
+      const editableSubjects = classSubjects.filter((classSubject) => scoreDrafts[classSubject]?.status !== 'published');
+      if (mode === 'submit') {
+        const incompleteSubject = editableSubjects.find((classSubject) => {
+          const draft = scoreDrafts[classSubject] || {};
+          return draft.caScore === '' || draft.examScore === '';
+        });
+        if (incompleteSubject) throw new Error(`Enter both scores for ${incompleteSubject} or save the student's work as a draft.`);
+      }
+
+      const entries = editableSubjects.flatMap((classSubject) => {
+        const draft = scoreDrafts[classSubject] || {};
+        if (mode === 'draft' && draft.caScore === '' && draft.examScore === '') return [];
+        const caScore = draft.caScore === '' ? null : Number(draft.caScore);
+        const examScore = draft.examScore === '' ? null : Number(draft.examScore);
+        if (caScore !== null && (!Number.isFinite(caScore) || caScore < 0 || caScore > caMax)) {
+          throw new Error(`${selectedStudent.name}'s ${classSubject} CA score must be between 0 and ${caMax}.`);
+        }
+        if (examScore !== null && (!Number.isFinite(examScore) || examScore < 0 || examScore > examMax)) {
+          throw new Error(`${selectedStudent.name}'s ${classSubject} exam score must be between 0 and ${examMax}.`);
+        }
+        return [{
+          school_id: user.schoolId,
+          student_id: selectedStudent.authUid,
+          student_name: selectedStudent.name,
+          admission_number: selectedStudent.admissionNumber,
+          class_id: selectedClassId,
+          class_name: classLabel(workspace.classes.find((schoolClass) => schoolClass.id === selectedClassId) || {}),
+          subject: classSubject,
+          term,
+          session,
+          ca_score: caScore,
+          ca_max: caMax,
+          exam_score: examScore,
+          exam_max: examMax,
+          teacher_remark: '',
+          behavior_rating: Number(draft.behaviorRating) || 3,
+          conduct_rating: Number(draft.conductRating) || 3,
+          status: mode === 'draft' ? 'draft' : 'pending_approval',
+          created_by: user.uid,
+          updated_at: new Date().toISOString(),
+        }];
+      });
+      if (!entries.length) throw new Error('Enter at least one score before saving a draft.');
+      await saveStudentResults(entries);
+      setSaveMessage(mode === 'draft' ? 'Draft saved. You can continue entering scores later.' : 'Complete results sent to the administrator for approval.');
+      setReload((current) => current + 1);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Could not save student results.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const publishResults = async () => {
+    if (!selectedClassId || !pendingResults.length) return;
+    if (!window.confirm(`Approve and release ${pendingResults.length} pending result${pendingResults.length === 1 ? '' : 's'} for ${classLabel(workspace.classes.find((item) => item.id === selectedClassId) || {})}?`)) return;
+    setError('');
+    setSaving(true);
+    try {
+      const count = await publishClassStudentResults(selectedClassId, term, session, {});
+      if (!count) throw new Error('No pending results were found to release.');
+      setReload((current) => current + 1);
+    } catch (publishError) {
+      setError(publishError instanceof Error ? publishError.message : 'Could not release student results.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const unlockTermResults = async () => {
+    const unlocked = await onDemoUnlock('results', term, session);
+    if (unlocked) setReload((current) => current + 1);
+  };
+
+  if (user.role === 'teacher' && teacherProfile?.teacherType !== 'class') {
+    return <><PageHeading eyebrow="ACADEMIC RESULTS" title="Results entry unavailable" description="Only class teachers may enter or review student results." /><Panel title="Class teacher access"><EmptyState title="Subject teachers cannot enter results" text="Ask your school administrator to assign you as a class teacher if this responsibility should be changed." /></Panel></>;
+  }
+
+  if (user.role === 'student' || user.role === 'parent') {
+    const report = publishedResults.slice().sort((first, second) => first.subject.localeCompare(second.subject));
+    const totalScore = report.reduce((total, item) => total + Number(item.ca_score) + Number(item.exam_score), 0);
+    const totalMaximum = report.reduce((total, item) => total + Number(item.ca_max) + Number(item.exam_max), 0);
+    const overallPercentage = totalMaximum ? totalScore / totalMaximum * 100 : 0;
+    const reportPosition = report.find((item) => item.class_position)?.class_position;
+    const reportStudentIds = new Set([reportStudent?.id, reportStudent?.authUid, reportStudentId].filter(Boolean));
+    const attendanceRows = workspace.attendance.filter((item) => reportStudentIds.has(item.studentId) && item.kind !== 'staff');
+    const presentDays = attendanceRows.filter((item) => ['Present', 'Late'].includes(item.status)).length;
+    const reportClassName = report[0]?.class_name || reportStudent?.className || '”';
+    const reportClass = workspace.classes.find((schoolClass) =>
+      classLabel(schoolClass).trim().toLowerCase() === String(reportClassName).trim().toLowerCase());
+    const classTeacher = workspace.staff.find((staffMember) =>
+      staffMember.role === 'teacher'
+      && staffMember.teacherType === 'class'
+      && (staffMember.classIds || []).includes(reportClass?.id));
+    const classTeacherName = classTeacher?.name || 'Class teacher';
+    const attendancePercentage = attendanceRows.length ? Math.round((presentDays / attendanceRows.length) * 100) : null;
+    const averageBehavior = report.length ? Math.round(report.reduce((sum, item) => sum + Number(item.behavior_rating || 0), 0) / report.length) : 0;
+    const averageConduct = report.length ? Math.round(report.reduce((sum, item) => sum + Number(item.conduct_rating || 0), 0) / report.length) : 0;
+    const reportMotto = workspace.profile.reportCardMotto || 'Education for a better tomorrow';
+    const reportTemplate = ['academic-blue', 'modern', 'classic'].includes(workspace.profile.reportCardTemplate)
+      ? workspace.profile.reportCardTemplate
+      : 'academic-blue';
+    const reportAccent = /^#[0-9A-F]{6}$/i.test(workspace.profile.reportCardAccent || '')
+      ? workspace.profile.reportCardAccent
+      : '#0752A0';
+    return <>
+      <PageHeading eyebrow="ACADEMIC RESULTS" title={user.role === 'parent' ? "Child's report card" : 'My report card'} description="Published results can be viewed here and downloaded as a PDF." actions={report.length > 0 && <button className="button-primary" type="button" onClick={() => printPage('print-report-card')}><Printer size={15} />Download PDF</button>} />
+      {user.role === 'parent' && parentAdmissionNumbers.length > 0 && <div className="result-filters student-result-filters"><label>Student<select value={selectedParentAdmission} onChange={(event) => setSelectedParentAdmission(event.target.value)}>{parentAdmissionNumbers.map((admissionNumber, index) => {
+        const linkedStudent = workspace.students.find((item) => item.admissionNumber?.toUpperCase() === admissionNumber);
+        const linkedResult = results.find((item) => item.admission_number?.toUpperCase() === admissionNumber);
+        return <option key={admissionNumber} value={admissionNumber}>{linkedStudent?.name || linkedResult?.student_name || `Linked child ${index + 1}`}</option>;
+      })}</select></label></div>}
+      <div className="result-filters student-result-filters"><label>Term<select value={term} onChange={(event) => setTerm(event.target.value)}><option>First term</option><option>Second term</option><option>Third term</option></select></label><label>Session<input value={session} onChange={(event) => setSession(event.target.value)} /></label></div>
+      {accessLocalOnly && <div className="notice-banner"><CircleHelp size={16} />Demo access is stored on this device only until the student access migration is applied.</div>}
+      {error && <p className="form-alert" role="alert">{error}</p>}
+      {loading || accessLoading ? <Panel title="My results"><p className="quiet-empty">Loading published results…</p></Panel>
+        : user.role === 'student' && resultAccessPrice > 0 && !resultAccessGranted ? <Panel title={`${term} results  ·  ${session}`} className="student-access-panel"><p>Set by your school: {money(resultAccessPrice, workspace.profile.currency)} per term. Demo access unlocks this report without processing a real payment.</p><button className="button-primary" type="button" disabled={accessBusy} onClick={unlockTermResults}>{accessBusy ? 'Unlocking…' : `Demo unlock  ·  ${money(resultAccessPrice, workspace.profile.currency)}`}</button></Panel>
+        : report.length ? <article className={`report-card-print report-card-${reportTemplate}`} style={{ '--report-card-accent': reportAccent }}>
+        <div className="report-authentic-watermark" aria-hidden="true">{schoolDisplayName(workspace, user)}</div>
+        <div className="report-authentic-stamp" aria-label="Original copy"><strong>ORIGINAL</strong><span>{schoolDisplayName(workspace, user)}</span><small>COPY</small></div>
+        <header className="report-card-header">
+          <div className="report-card-brand">{workspace.profile.logoDataUri && <img src={workspace.profile.logoDataUri} alt="" />}<span><small>{schoolDisplayName(workspace, user)}</small><h2>Academic Report Card</h2><p>{reportMotto}</p></span></div>
+          <div className="report-card-session"><strong>{term}</strong><small>Session: {session}</small><small>Issued: {new Date().toLocaleDateString()}</small></div>
+        </header>
+        <div className="report-card-student">
+          <span><small>Student name</small><strong>{reportStudent?.name || report[0].student_name}</strong></span>
+          <span><small>Class</small><strong>{reportClassName}</strong></span>
+          <span><small>Term / session</small><strong>{term}  ·  {session}</strong></span>
+        </div>
+        <div className="table-scroll"><table className="report-card-table"><thead><tr><th>S/N</th><th>Subjects</th><th>CA</th><th>Exam</th><th>Total</th><th>Grade</th><th>Remark</th></tr></thead><tbody>{report.map((item, index) => {
+          const total = Number(item.ca_score) + Number(item.exam_score);
+          const maximum = Number(item.ca_max) + Number(item.exam_max);
+          const percentage = resultPercentage(item);
+          return <tr key={item.id}><td>{index + 1}</td><td>{item.subject}</td><td>{item.ca_score}/{item.ca_max}</td><td>{item.exam_score}/{item.exam_max}</td><td>{total}/{maximum}</td><td><strong>{gradeForPercentage(percentage)}</strong></td><td>{item.teacher_remark || gradeDescription(percentage)}</td></tr>;
+        })}</tbody></table></div>
+        <div className={`report-card-lower${report.some((item) => item.teacher_remark) ? '' : ' report-card-lower-summary-only'}`}>
+          <section className="report-card-summary"><h3>Summary</h3><div><span>Total score</span><strong>{totalScore.toLocaleString()} / {totalMaximum.toLocaleString()}</strong></div><div><span>Average score</span><strong>{overallPercentage.toFixed(1)}%</strong></div><div><span>Position</span><strong>{reportPosition ? ordinal(reportPosition) : '”'}</strong></div><div><span>Class average</span><strong>{classAverageLoading ? 'Calculating…' : classAverage === null ? '”' : `${classAverage.toFixed(1)}%`}</strong></div></section>
+          {report.some((item) => item.teacher_remark) && <section className="report-card-teacher-remark"><h3>Teacher's remark</h3>{report.filter((item) => item.teacher_remark).map((item) => <p key={item.id}><strong>{item.subject}:</strong> {item.teacher_remark}</p>)}</section>}
+        </div>
+        {classAverageError && <p className="form-alert" role="alert">{classAverageError}</p>}
+        <div className="report-card-indicators"><div><h3>Student conduct</h3><strong>{ratingLabel(averageBehavior)}</strong></div><div><h3>Neatness</h3><strong>{ratingLabel(averageConduct)}</strong></div><div><h3>Attendance</h3><strong>{attendancePercentage === null ? '”' : `${attendancePercentage}%`}</strong></div></div>
+        <section className="report-card-class-remark"><h3>Class teacher</h3><p>{classTeacherName}</p></section>
+        <footer className="report-card-footer"><span>{reportMotto}</span><div><span>Class teacher</span><span>{classTeacherName}</span></div></footer>
+      </article> : user.role === 'parent' && parentAdmissionNumbers.length === 0 ? <Panel title="Children's results"><EmptyState title="No linked students" text="Ask your school administrator to link your parent account to a student." /></Panel>
+        : user.role === 'parent' && resultAccessPrice > 0 ? <Panel title={`${term} results  ·  ${session}`}><EmptyState title="Report card not available" text="The report may not have been released yet. If result access has a fee, the linked student must unlock it before it appears here." /></Panel>
+          : <Panel title={user.role === 'parent' ? "Child's results" : 'My results'}><EmptyState title="Results not released yet" text="The report card will appear here after the school administrator approves and releases the results." /></Panel>}
+    </>;
+  }
+
+  const isTeacher = user.role === 'teacher';
+  const isAdmin = user.role === 'admin';
+  const selectedClass = workspace.classes.find((item) => item.id === selectedClassId);
+  const classOptions = assignedClasses.filter((item) => !isTeacher || teacherProfile?.classIds?.includes(item.id));
+  const isCurrentResultPeriod = term === workspace.profile.term && session === workspace.profile.session;
+  const availableSessions = [...new Set([
+    workspace.profile.session,
+    ...results.filter((item) => item.class_id === selectedClassId).map((item) => item.session),
+  ].filter(Boolean))].sort().reverse();
+  const scoreLabel = (score, maximum) => score === null || score === undefined ? '”' : `${score}/${maximum}`;
+  const historyRows = (items) => items.map((item) => {
+    const complete = item.ca_score !== null && item.exam_score !== null;
+    const percentage = complete ? resultPercentage(item) : null;
+    return [
+      item.student_name,
+      item.subject,
+      scoreLabel(item.ca_score, item.ca_max),
+      scoreLabel(item.exam_score, item.exam_max),
+      complete ? `${(Number(item.ca_score) + Number(item.exam_score)).toFixed(1)}  ·  ${gradeForPercentage(percentage)}` : 'Incomplete',
+      <span className={`status-tag ${item.status === 'published' ? 'status-active' : item.status === 'draft' ? 'status-info' : 'status-pending'}`}>
+        {item.status === 'published' ? 'Published' : item.status === 'draft' ? 'Draft' : 'Pending approval'}
+      </span>,
+    ];
+  });
+  const broadsheetSubjects = [...new Set([
+    ...workspace.classTimetable
+      .filter((item) => item.classId === selectedClassId && (!item.periodType || item.periodType === 'Lesson'))
+      .map((item) => item.subject),
+    ...publishedBroadsheet.map((item) => item.subject),
+  ].map((item) => String(item || '').trim()).filter(Boolean))].sort();
+  const broadsheetStudents = [...new Map(publishedBroadsheet.map((item) => [
+    item.student_id,
+    workspace.students.find((student) => (student.authUid || student.id) === item.student_id) || {
+      id: item.student_id,
+      authUid: item.student_id,
+      name: item.student_name,
+      admissionNumber: item.admission_number,
+      gender: '',
+    },
+  ])).values()].sort((first, second) => first.name.localeCompare(second.name));
+  const broadsheetStudentSummaries = broadsheetStudents.map((student) => {
+    const studentRows = publishedBroadsheet.filter((item) => item.student_id === (student.authUid || student.id));
+    const earned = studentRows.reduce((total, item) => total + Number(item.ca_score || 0) + Number(item.exam_score || 0), 0);
+    const maximum = studentRows.reduce((total, item) => total + Number(item.ca_max || 0) + Number(item.exam_max || 0), 0);
+    const average = maximum ? earned / maximum * 100 : 0;
+    return { student, earned, maximum, average };
+  }).sort((first, second) => second.average - first.average);
+  const broadsheetPositions = new Map(broadsheetStudentSummaries.map((summary, index) => [
+    summary.student.authUid || summary.student.id,
+    index + 1,
+  ]));
+  const broadsheetClassAverage = broadsheetStudentSummaries.length
+    ? broadsheetStudentSummaries.reduce((total, item) => total + item.average, 0) / broadsheetStudentSummaries.length
+    : 0;
+  const broadsheetPassCount = broadsheetStudentSummaries.filter((item) => item.average >= 40).length;
+  const broadsheetFailCount = broadsheetStudentSummaries.length - broadsheetPassCount;
+  const broadsheetClassTeacher = workspace.staff.find((staffMember) =>
+    staffMember.role === 'teacher'
+    && staffMember.teacherType === 'class'
+    && (staffMember.classIds || []).includes(selectedClassId));
+  if (!isTeacher && !isAdmin) return <Panel title="Student results"><EmptyState title="Results are unavailable" text="This account does not have permission to access student report cards." /></Panel>;
+  return <>
+    <PageHeading eyebrow="ACADEMIC RESULTS" title={isTeacher ? 'Class results broadsheet' : 'Review and release results'} description={isTeacher ? 'Select a student to enter all class subjects, save a draft, or submit complete scores.' : 'Review results, approve completed submissions, and refer to published broadsheets.'} actions={publishedBroadsheet.length > 0 ? <button className="button-primary" type="button" onClick={() => printPage('class-results-broadsheet')}><Printer size={15} />Download PDF</button> : null} />
+    <div className="result-filters">
+      <label>Class<select value={selectedClassId} onChange={(event) => setSelectedClassId(event.target.value)}><option value="">Select a class</option>{classOptions.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>
+      <label>Term<select value={term} onChange={(event) => setTerm(event.target.value)}><option>First term</option><option>Second term</option><option>Third term</option></select></label>
+      <label>Session<input list="result-session-options" value={session} onChange={(event) => setSession(event.target.value)} /><datalist id="result-session-options">{availableSessions.map((availableSession) => <option key={availableSession} value={availableSession} />)}</datalist></label>
+      {isTeacher && <label>Student<select value={selectedStudentId} onChange={(event) => setSelectedStudentId(event.target.value)}><option value="">Select a student</option>{classStudents.map((item) => <option key={item.id} value={item.authUid || item.id}>{item.name}  ·  {item.admissionNumber}</option>)}</select></label>}
+      {isTeacher && <><label>CA maximum<input type="number" min="1" step="0.5" value={caMaximum} disabled={!isCurrentResultPeriod} onChange={(event) => setCaMaximum(event.target.value)} /></label><label>Exam maximum<input type="number" min="1" step="0.5" value={examMaximum} disabled={!isCurrentResultPeriod} onChange={(event) => setExamMaximum(event.target.value)} /></label></>}
+    </div>
+    {error && <p className="form-alert" role="alert">{error}</p>}
+    {saveMessage && <div className="notice-banner"><Check size={16} />{saveMessage}</div>}
+    {loading ? <Panel title="Results"><p className="quiet-empty">Loading results…</p></Panel>
+      : <>
+        {isTeacher && <Panel title={`Score entry  ·  ${selectedStudent?.name || 'Choose a student'}  ·  ${selectedClass ? classLabel(selectedClass) : 'Choose a class'}`} className="table-panel">
+          {!selectedClassId || !selectedStudent ? <EmptyState title="Choose a class and student" text="Select a student to load every subject scheduled for their class." />
+            : !classSubjects.length ? <EmptyState title="No class subjects found" text="Add the class subjects to the timetable before entering results." />
+              : <div className="table-scroll"><table className="result-entry-table"><thead><tr><th>Subject</th><th>CA / {caMaximum || 0}</th><th>Exam / {examMaximum || 0}</th><th>Behaviour</th><th>Conduct</th><th>Status</th></tr></thead><tbody>{classSubjects.map((classSubject) => {
+                const draft = scoreDrafts[classSubject] || {};
+                const locked = draft.status === 'published';
+                return <tr key={classSubject}><td>{classSubject}</td><td><input aria-label={`${classSubject} CA score`} type="number" min="0" max={caMaximum} step="0.5" value={draft.caScore} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'caScore', event.target.value)} /></td><td><input aria-label={`${classSubject} examination score`} type="number" min="0" max={examMaximum} step="0.5" value={draft.examScore} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'examScore', event.target.value)} /></td><td><select aria-label={`${classSubject} behaviour rating`} value={draft.behaviorRating} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'behaviorRating', event.target.value)}>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{rating}  ·  {ratingLabel(rating)}</option>)}</select></td><td><select aria-label={`${classSubject} conduct rating`} value={draft.conductRating} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'conductRating', event.target.value)}>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{rating}  ·  {ratingLabel(rating)}</option>)}</select></td><td>{locked ? <span className="status-tag status-active">Published</span> : draft.status === 'pending_approval' ? <span className="status-tag status-pending">Pending approval</span> : draft.status === 'draft' ? <span className="status-tag status-info">Draft</span> : <span className="status-tag status-info">Not entered</span>}</td></tr>;
+              })}</tbody></table></div>}
+          {classSubjects.length > 0 && <><div className="results-grade-note">Grades: A 70â€“100 Excellent; B 60â€“69 Very Good; C 50â€“59 Good; D 45â€“49 Pass; E 40â€“44 Fair; F below 40 Fail. Incomplete scores can be saved as a draft and completed later.</div>{!isCurrentResultPeriod && <p className="quiet-empty">Previous terms and sessions are read-only.</p>}<div className="modal-actions"><span>{selectedStudentResults.filter((item) => item.status === 'pending_approval').length} pending approval</span><div className="result-save-actions"><button className="button-secondary" type="button" disabled={saving || !isCurrentResultPeriod} onClick={() => saveTeacherResults('draft')}>{saving ? 'Saving…' : 'Save draft'}</button><button className="button-primary" type="button" disabled={saving || !isCurrentResultPeriod} onClick={() => saveTeacherResults('submit')}>{saving ? 'Saving…' : 'Submit complete results'}</button></div></div></>}
+        </Panel>}
+
+        {isAdmin && <Panel title={`Admin review  ·  ${selectedClass ? classLabel(selectedClass) : 'Choose a class'}`} className="table-panel">
+          {!selectedClassId ? <EmptyState title="Choose a class" text="Select a class to review teacher-submitted results." />
+            : pendingResults.length ? <>
+              <div className="table-scroll"><table className="result-entry-table"><thead><tr><th>Student</th><th>Subject</th><th>CA</th><th>Exam</th><th>Total / grade</th><th>Ratings</th></tr></thead><tbody>{pendingResults.map((item) => {
+                const percentage = resultPercentage(item);
+                return <tr key={item.id}><td>{item.student_name}</td><td>{item.subject}</td><td>{scoreLabel(item.ca_score, item.ca_max)}</td><td>{scoreLabel(item.exam_score, item.exam_max)}</td><td>{(Number(item.ca_score) + Number(item.exam_score)).toFixed(1)}  ·  {gradeForPercentage(percentage)} ({gradeDescription(percentage)})</td><td>{ratingLabel(item.behavior_rating)} / {ratingLabel(item.conduct_rating)}</td></tr>;
+              })}</tbody></table></div>
+              <div className="modal-actions"><span>{pendingResults.length} result entries awaiting approval</span><button className="button-primary" type="button" disabled={saving} onClick={publishResults}>{saving ? 'Publishing…' : 'Approve and release class results'}</button></div>
+            </> : <EmptyState title="No results awaiting approval" text="Teacher submissions awaiting review will appear here." />}
+        </Panel>}
+
+        {isAdmin && draftResults.length > 0 && <Panel title="Teacher drafts  ·  not ready for approval" className="table-panel"><div className="table-scroll"><PeopleTable headings={['Student', 'Subject', 'CA', 'Exam', 'Status']} rows={historyRows(draftResults)} /></div></Panel>}
+
+        <Panel title={`${isTeacher ? 'Current and previous' : 'Published'} results broadsheet  ·  ${selectedClass ? classLabel(selectedClass) : 'Choose a class'}`} className="table-panel">
+          {publishedBroadsheet.length ? <article id="class-results-broadsheet" className="class-results-broadsheet">
+            <div className="broadsheet-authentic-watermark" aria-hidden="true">{schoolDisplayName(workspace, user)}</div>
+            <div className="broadsheet-authentic-stamp" aria-label="Original copy"><strong>ORIGINAL</strong><span>{schoolDisplayName(workspace, user)}</span><small>COPY</small></div>
+            <header className="broadsheet-header">
+              <div className="broadsheet-logo">
+                {workspace.profile.logoDataUri
+                  ? <img src={workspace.profile.logoDataUri} alt="" />
+                  : <span className="broadsheet-logo-mark"><GraduationCap size={28} /></span>}
+              </div>
+              <div className="broadsheet-school">
+                <h2>{schoolDisplayName(workspace, user)}</h2>
+                <p>{workspace.profile.motto || workspace.profile.reportCardMotto || 'Knowledge, Discipline and Excellence'}</p>
+                <strong>{selectedClass ? classLabel(selectedClass) : 'Class'} Class Result Broadsheet</strong>
+                <span>Academic Session: {session}</span>
+              </div>
+            </header>
+            <div className="broadsheet-meta">
+              <span>Class: <strong>{selectedClass ? classLabel(selectedClass) : '”'}</strong></span>
+              <i />
+              <span>Term: <strong>{term}</strong></span>
+              <i />
+              <span>Session: <strong>{session}</strong></span>
+            </div>
+            <div className="broadsheet-table-scroll">
+              <table className="broadsheet-table">
+                <thead><tr>
+                  <th rowSpan="2">S/N</th>
+                  <th rowSpan="2">Matric No.</th>
+                  <th rowSpan="2">Student&apos;s Name</th>
+                  <th rowSpan="2">Gender</th>
+                  {broadsheetSubjects.map((subject) => <th key={subject}>{subject}</th>)}
+                  <th rowSpan="2">Total Score</th>
+                  <th rowSpan="2">Average (%)</th>
+                  <th rowSpan="2">Grade</th>
+                  <th rowSpan="2">Position</th>
+                </tr></thead>
+                <tbody>
+                  {broadsheetStudentSummaries.map((summary, index) => {
+                    const studentId = summary.student.authUid || summary.student.id;
+                    const studentRows = publishedBroadsheet.filter((item) => item.student_id === studentId);
+                    return <tr key={studentId}>
+                      <td>{index + 1}</td>
+                      <td>{summary.student.admissionNumber || '”'}</td>
+                      <td className="broadsheet-student-name">{summary.student.name}</td>
+                      <td>{summary.student.gender || '”'}</td>
+                      {broadsheetSubjects.map((subject) => {
+                        const subjectResult = studentRows.find((item) => item.subject === subject);
+                        return <td key={subject}>{subjectResult ? (Number(subjectResult.ca_score) + Number(subjectResult.exam_score)).toFixed(1) : '”'}</td>;
+                      })}
+                      <td>{summary.earned.toFixed(1)}</td>
+                      <td>{summary.average.toFixed(1)}%</td>
+                      <td><strong>{gradeForPercentage(summary.average)}</strong></td>
+                      <td>{ordinal(broadsheetPositions.get(studentId))}</td>
+                    </tr>;
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="broadsheet-summary-grid">
+              <section className="broadsheet-summary-box">
+                <h3>Grading Guide</h3>
+                <div className="broadsheet-grading-grid">
+                  <span><b>A</b><b>70 - 100</b><small>Excellent</small></span>
+                  <span><b>B</b><b>60 - 69</b><small>Very Good</small></span>
+                  <span><b>C</b><b>50 - 59</b><small>Good</small></span>
+                  <span><b>D</b><b>45 - 49</b><small>Fair</small></span>
+                  <span><b>E</b><b>40 - 44</b><small>Pass</small></span>
+                  <span><b>F</b><b>0 - 39</b><small>Fail</small></span>
+                </div>
+              </section>
+              <section className="broadsheet-summary-box">
+                <h3>Class Summary</h3>
+                <p><span>Total Students:</span><strong>{broadsheetStudentSummaries.length}</strong></p>
+                <p><span>Total Pass:</span><strong>{broadsheetPassCount}</strong></p>
+                <p><span>Total Fail:</span><strong>{broadsheetFailCount}</strong></p>
+                <p><span>Class Average:</span><strong>{broadsheetClassAverage.toFixed(1)}%</strong></p>
+              </section>
+              <section className="broadsheet-summary-box broadsheet-class-teacher-box">
+                <h3>Class Teacher</h3>
+                <p><strong>{broadsheetClassTeacher?.name || 'Class teacher'}</strong></p>
+              </section>
+            </div>
+            <footer className="broadsheet-signatures">
+              <span />
+              <span />
+              <span>Date: {new Date().toLocaleDateString()}</span>
+            </footer>
+          </article>
+            : <EmptyState title="No published results for this selection" text="Choose another term or session to refer to an earlier broadsheet. Approved results remain available here." />}
+        </Panel>
+        {isTeacher && (draftResults.length > 0 || pendingResults.length > 0) && <Panel title="Saved work and pending approval" className="table-panel"><div className="table-scroll"><PeopleTable headings={['Student', 'Subject', 'CA', 'Exam', 'Total / grade', 'Status']} rows={historyRows([...draftResults, ...pendingResults])} /></div></Panel>}
+      </>}
+  </>;
+}
+function CbtPage({ workspace, user, onAdd, onSubmit }) {
+  const [selectedExam, setSelectedExam] = useState(null);
+  const [answers, setAnswers] = useState([]);
+  const [submitError, setSubmitError] = useState('');
+  const canCreate = user.role === 'teacher';
+  const canViewResults = ['admin', 'teacher'].includes(user.role);
+  const priorAttempt = selectedExam && workspace.cbtAttempts.find((attempt) => attempt.exam_id === selectedExam.id);
+  const exams = workspace.cbtExams.slice().sort((a, b) => a.date.localeCompare(b.date));
+  const submitExam = async (event) => {
+    event.preventDefault();
+    setSubmitError('');
+    try {
+      await onSubmit(selectedExam, answers);
+      setSelectedExam(null);
+      setAnswers([]);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Could not submit the exam.');
+    }
+  };
+  return <>
+    <PageHeading eyebrow="ONLINE ASSESSMENTS" title="CBT exams" description="Teachers create multiple-choice exams; students complete them online and administrators monitor results." actions={canCreate && <PrimaryButton onClick={onAdd}>Create CBT exam</PrimaryButton>} />
+    {selectedExam ? <Panel title={selectedExam.title} className="table-panel">
+      <div className="cbt-exam-meta"><span>{selectedExam.subject}  ·  {selectedExam.className}</span><span>{formattedDate(selectedExam.date)}  ·  {selectedExam.durationMinutes || 'No'} min</span></div>
+      {priorAttempt ? <div className="notice-banner"><Check size={16} />You submitted this exam and scored {priorAttempt.score}/{priorAttempt.total_questions}.</div> : <form className="cbt-question-form" onSubmit={submitExam}>
+        {selectedExam.questions.map((question, questionIndex) => <fieldset className="cbt-question" key={`${selectedExam.id}-${questionIndex}`}><legend>{questionIndex + 1}. {question.text}</legend>{question.options.map((option, optionIndex) => <label key={optionIndex}><input type="radio" name={`question-${questionIndex}`} checked={answers[questionIndex] === optionIndex} onChange={() => setAnswers((current) => Object.assign([], current, { [questionIndex]: optionIndex }))} required />{option}</label>)}</fieldset>)}
+        {submitError && <div className="form-alert" role="alert">{submitError}</div>}
+        <div className="modal-actions"><button type="button" className="button-secondary" onClick={() => setSelectedExam(null)}>Back to exams</button><button className="button-primary">Submit answers<ArrowRight size={16} /></button></div>
+      </form>}
+    </Panel> : <>
+      {user.role === 'student' && <Panel title="Available exams" className="table-panel">{exams.length ? <div className="table-scroll"><PeopleTable headings={['Exam', 'Subject', 'Date', 'Questions', 'Status', '']} rows={exams.map((exam) => { const attempt = workspace.cbtAttempts.find((item) => item.exam_id === exam.id); return [exam.title, exam.subject, formattedDate(exam.date), exam.questions.length, attempt ? `Submitted  ·  ${attempt.score}/${attempt.total_questions}` : 'Not taken', attempt ? '”' : <button className="text-link" onClick={() => { setSelectedExam(exam); setAnswers([]); }}>Start exam<ArrowRight size={14} /></button>]; })} /></div> : <EmptyState title="No CBT exams yet" text="Your teachers will publish exams for your class here." />}</Panel>}
+      {canCreate && <Panel title="Published exams" className="table-panel">{exams.length ? <PeopleTable headings={['Exam', 'Class', 'Subject', 'Date', 'Questions']} rows={exams.map((exam) => [exam.title, exam.className, exam.subject, formattedDate(exam.date), exam.questions.length])} /> : <EmptyState title="No CBT exams yet" text="Create an exam for one of your assigned classes." />}</Panel>}
+      {canViewResults && <Panel title="Exam results" className="table-panel">{workspace.cbtAttempts.length ? <PeopleTable headings={['Student', 'Exam', 'Score', 'Submitted']} rows={workspace.cbtAttempts.map((attempt) => [attempt.student_name, exams.find((exam) => exam.id === attempt.exam_id)?.title || 'Exam', `${attempt.score}/${attempt.total_questions}`, new Date(attempt.submitted_at).toLocaleString()])} /> : <EmptyState title="No submissions yet" text="Student CBT submissions will appear here for monitoring." />}</Panel>}
+    </>}
+  </>;
 }
 function SimplePeriods({ periods, empty }) { return periods.length ? <div className="period-list">{periods.map((item) => <div className="period-row" key={item.id}><span className="period-time">{item.startTime}<small>{item.endTime}</small></span><i /><span><strong>{item.subject}</strong><small>{item.teacherName || item.className}</small></span></div>)}</div> : <p className="quiet-empty">{empty}</p>; }
-function AnnouncementRow({ item }) { return <div className="list-row"><span className="list-icon green"><Bell size={16} /></span><span className="list-main"><strong>{item.title}</strong><small>{item.audience || 'Whole school'} · {formattedDate(item.date)}</small></span><ArrowRight size={15} className="row-arrow" /></div>; }
-function UpdatesPage({ workspace, onAdd }) { return <><PageHeading eyebrow="SCHOOL COMMUNICATION" title="Announcements" description="Share timely updates with students, parents, and staff." actions={<PrimaryButton onClick={() => onAdd('announcement')}>New announcement</PrimaryButton>} /><Panel title="Recent announcements">{workspace.announcements.length ? <div className="announcement-feed">{workspace.announcements.map((item) => <article key={item.id} className="feed-item"><span className="feed-icon"><Bell size={18} /></span><div><div className="feed-meta"><span>{item.audience || 'Whole school'}</span><i />{formattedDate(item.date)}</div><h3>{item.title}</h3><p>{item.message}</p></div></article>)}</div> : <EmptyState title="No announcements yet" text="Post a school update to keep your community informed." action="Create announcement" onClick={() => onAdd('announcement')} />}</Panel></>; }
-function FinancePage({ workspace, onAdd }) { const month = todayKey().slice(0, 7); const payments = workspace.payments.filter((item) => item.date?.startsWith(month)); const total = payments.reduce((sum, item) => sum + Number(item.amount || 0), 0); return <><PageHeading eyebrow="SCHOOL OPERATIONS" title="Finance" description="Review recorded payments and keep fee activity organized." actions={<PrimaryButton onClick={() => onAdd('payment')}>Record payment</PrimaryButton>} /><div className="metric-grid compact-metrics"><MetricCard label="Collected this month" value={money(total, workspace.profile.currency)} note={`${payments.length} recorded payments`} icon={Coins} tone="green" /><MetricCard label="Fee records" value={workspace.feeCharges.length} note="Assigned to students" icon={ClipboardCheck} tone="blue" /><MetricCard label="Students" value={workspace.students.length} note="In your school register" icon={Users} tone="amber" /></div><Panel title="Recent payments" className="table-panel">{workspace.payments.length ? <PeopleTable headings={['Payer', 'Admission number', 'Fee category', 'Date', 'Amount', 'Status']} rows={workspace.payments.slice().sort((a, b) => b.date.localeCompare(a.date)).map((item) => [item.payerName, item.studentAdmissionNumber || '—', item.category, formattedDate(item.date), money(item.amount, workspace.profile.currency), <span className="status-tag status-active">Recorded</span>])} /> : <EmptyState title="No payments recorded" text="Record a payment to start tracking fees collected by your school." action="Record a payment" onClick={() => onAdd('payment')} />}</Panel></>; }
-function ReportsPage({ workspace }) { const records = workspace.attendance.filter((item) => item.date.startsWith(todayKey().slice(0, 7))); const present = records.filter((item) => ['Present', 'Late'].includes(item.status)).length; const percent = records.length ? Math.round((present / records.length) * 100) : 0; const paid = workspace.payments.reduce((sum, item) => sum + Number(item.amount || 0), 0); return <><PageHeading eyebrow="SCHOOL INSIGHTS" title="Reports" description="A clear view of school activity recorded in this workspace." actions={<span className="live-pill"><i /> LIVE SUMMARY</span>} /><div className="report-grid"><Panel title="Attendance summary" className="report-panel"><div className="report-highlight"><span className="chart-kicker">THIS MONTH</span><strong>{records.length ? `${percent}%` : '—'}</strong><small>{records.length ? `${present} present or late records out of ${records.length}` : 'Attendance data will appear once recorded.'}</small></div><div className="bar-list"><div><span>Present / late</span><div><i style={{ width: `${percent}%` }} /></div><strong>{present}</strong></div><div><span>Absent</span><div><i className="bar-red" style={{ width: `${records.length ? 100 - percent : 0}%` }} /></div><strong>{records.filter((item) => item.status === 'Absent').length}</strong></div></div></Panel><Panel title="School register" className="report-panel"><div className="report-stat-list"><div><span><GraduationCap size={17} /> Students</span><strong>{workspace.students.length}</strong></div><div><span><Users size={17} /> Staff</span><strong>{workspace.staff.length}</strong></div><div><span><BookOpen size={17} /> Classes</span><strong>{workspace.classes.length}</strong></div><div><span><Coins size={17} /> Fees collected</span><strong>{money(paid, workspace.profile.currency)}</strong></div></div></Panel></div></>; }
+function AnnouncementRow({ item }) { return <div className="list-row"><span className="list-icon green"><Bell size={16} /></span><span className="list-main"><strong>{item.title}</strong><small>{item.audience || 'Whole school'}  ·  {formattedDate(item.date)}</small></span><ArrowRight size={15} className="row-arrow" /></div>; }
+function UpdatesPage({ workspace, user, onAdd, notificationStates, notificationBusy, onNotificationAction }) {
+  const notifications = visibleAnnouncementsForRole(workspace.announcements, user.role)
+    .filter((item) => !notificationStates[item.id]?.deletedAt);
+  const canPost = user.role === 'admin';
+  return <>
+    <PageHeading eyebrow="SCHOOL COMMUNICATION" title="Notifications" description="Read or remove school updates from your personal notification list." actions={canPost && <PrimaryButton onClick={() => onAdd('announcement')}>New announcement</PrimaryButton>} />
+    <Panel title="School notifications">
+      {notifications.length ? <div className="announcement-feed">{notifications.map((item) => {
+        const isRead = Boolean(notificationStates[item.id]?.readAt);
+        return <article key={item.id} className={`feed-item notification-item ${isRead ? 'notification-read' : ''}`}>
+          <span className="feed-icon"><Bell size={18} /></span>
+          <div className="notification-content">
+            <div className="feed-meta"><span>{item.audience || 'Whole school'}</span><i />{formattedDate(item.date)}<i /><span>{isRead ? 'Read' : 'Unread'}</span></div>
+            <h3>{item.title}</h3><p>{item.message}</p>
+            <div className="notification-actions">
+              {!isRead && <button className="text-link" type="button" disabled={notificationBusy[item.id]} onClick={() => onNotificationAction(item.id, 'read')}><Check size={14} />Mark as read</button>}
+              <button className="text-link delete-link" type="button" disabled={notificationBusy[item.id]} onClick={() => onNotificationAction(item.id, 'delete')}><Trash2 size={14} />Delete notification</button>
+            </div>
+          </div>
+        </article>;
+      })}</div> : <EmptyState title="No notifications" text="New school announcements will appear here." action={canPost ? 'Create announcement' : ''} onClick={() => onAdd('announcement')} />}
+    </Panel>
+  </>;
+}
+function FinancePage({ workspace, user, onAdd, onSavePricing }) {
+  const [pricingError, setPricingError] = useState('');
+  const [pricingBusy, setPricingBusy] = useState(false);
+  const month = todayKey().slice(0, 7);
+  const payments = workspace.payments.filter((item) => item.date?.startsWith(month));
+  const total = payments.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const savePricing = async (event) => {
+    event.preventDefault();
+    setPricingError('');
+    setPricingBusy(true);
+    const form = new FormData(event.currentTarget);
+    const idCardPrice = Number(form.get('idCardPrice'));
+    const resultAccessPrice = Number(form.get('resultAccessPrice'));
+    if (![idCardPrice, resultAccessPrice].every((price) => Number.isFinite(price) && price >= 0)) {
+      setPricingError('Enter valid prices of zero or more.');
+      setPricingBusy(false);
+      return;
+    }
+    try {
+      await onSavePricing({ idCardPrice, resultAccessPrice });
+    } catch (error) {
+      setPricingError(error instanceof Error ? error.message : 'Could not save student access prices.');
+    } finally {
+      setPricingBusy(false);
+    }
+  };
+  return <>
+    <PageHeading eyebrow="SCHOOL OPERATIONS" title="Finance" description="Review recorded payments and keep fee activity organized." actions={<PrimaryButton onClick={() => onAdd('payment')}>Record payment</PrimaryButton>} />
+    <div className="metric-grid compact-metrics"><MetricCard label="Collected this month" value={money(total, workspace.profile.currency)} note={`${payments.length} recorded payments`} icon={Coins} tone="green" /><MetricCard label="Fee records" value={workspace.feeCharges.length} note="Assigned to students" icon={ClipboardCheck} tone="blue" /><MetricCard label="Students" value={workspace.students.length} note="In your school register" icon={Users} tone="amber" /></div>
+    {user.role === 'admin' && <Panel title="Student access pricing" className="table-panel student-access-pricing"><p className="panel-description">Set the ID-card price (one-time per student) and result-viewing price (per term). Student access buttons are demo-only; no real payment is processed.</p><form className="settings-form" onSubmit={savePricing}><div className="form-two"><label>ID card price ({workspace.profile.currency || 'NGN'})<input name="idCardPrice" type="number" min="0" step="0.01" defaultValue={workspace.profile.idCardPrice ?? 0} required /></label><label>Result access price per term ({workspace.profile.currency || 'NGN'})<input name="resultAccessPrice" type="number" min="0" step="0.01" defaultValue={workspace.profile.resultAccessPrice ?? 0} required /></label></div>{pricingError && <p className="form-alert" role="alert">{pricingError}</p>}<div className="settings-footer"><span>Zero means the feature is free.</span><button className="button-primary" type="submit" disabled={pricingBusy}>{pricingBusy ? 'Saving…' : 'Save access prices'}</button></div></form></Panel>}
+    <Panel title="Recent payments" className="table-panel">{workspace.payments.length ? <PeopleTable headings={['Payer', 'Admission number', 'Fee category', 'Date', 'Amount', 'Status']} rows={workspace.payments.slice().sort((a, b) => b.date.localeCompare(a.date)).map((item) => [item.payerName, item.studentAdmissionNumber || '”', item.category, formattedDate(item.date), money(item.amount, workspace.profile.currency), <span className="status-tag status-active">Recorded</span>])} /> : <EmptyState title="No payments recorded" text="Record a payment to start tracking fees collected by your school." action="Record a payment" onClick={() => onAdd('payment')} />}</Panel>
+  </>;
+}
+function ReportsPage({ workspace }) { const records = workspace.attendance.filter((item) => item.kind !== 'staff' && item.date.startsWith(todayKey().slice(0, 7))); const present = records.filter((item) => ['Present', 'Late'].includes(item.status)).length; const percent = records.length ? Math.round((present / records.length) * 100) : 0; const paid = workspace.payments.reduce((sum, item) => sum + Number(item.amount || 0), 0); return <><PageHeading eyebrow="SCHOOL INSIGHTS" title="Reports" description="A clear view of school activity recorded in this workspace." actions={<span className="live-pill"><i /> LIVE SUMMARY</span>} /><div className="report-grid"><Panel title="Attendance summary" className="report-panel"><div className="report-highlight"><span className="chart-kicker">THIS MONTH</span><strong>{records.length ? `${percent}%` : '”'}</strong><small>{records.length ? `${present} present or late records out of ${records.length}` : 'Attendance data will appear once recorded.'}</small></div><div className="bar-list"><div><span>Present / late</span><div><i style={{ width: `${percent}%` }} /></div><strong>{present}</strong></div><div><span>Absent</span><div><i className="bar-red" style={{ width: `${records.length ? 100 - percent : 0}%` }} /></div><strong>{records.filter((item) => item.status === 'Absent').length}</strong></div></div></Panel><Panel title="School register" className="report-panel"><div className="report-stat-list"><div><span><GraduationCap size={17} /> Students</span><strong>{workspace.students.length}</strong></div><div><span><Users size={17} /> Staff</span><strong>{workspace.staff.length}</strong></div><div><span><BookOpen size={17} /> Classes</span><strong>{workspace.classes.length}</strong></div><div><span><Coins size={17} /> Fees collected</span><strong>{money(paid, workspace.profile.currency)}</strong></div></div></Panel></div></>; }
 function SettingsPage({ workspace, onSubmit, user }) {
   const [logoDataUri, setLogoDataUri] = useState(workspace.profile.logoDataUri || '');
   const [logoError, setLogoError] = useState('');
+  const [schoolCode, setSchoolCode] = useState(workspace.profile.schoolCode || '');
   const handleLogoChange = (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -764,37 +2131,359 @@ function SettingsPage({ workspace, onSubmit, user }) {
     };
     image.src = objectUrl;
   };
-  return <><PageHeading eyebrow="SCHOOL WORKSPACE" title="Settings" description="Manage your school profile and academic session." /><div className="settings-layout"><Panel title="School profile" className="settings-panel"><form className="settings-form" onSubmit={(event) => onSubmit(event, logoDataUri)}><div className="logo-upload-row"><span className="logo-preview">{logoDataUri ? <img src={logoDataUri} alt="School logo preview" /> : <span>{workspace.profile.schoolName?.charAt(0).toUpperCase() || 'S'}</span>}</span><div className="logo-upload-controls"><strong>School logo</strong><small>Upload a square image, up to 10 MB.</small><label className="logo-upload-button">Choose image<input type="file" accept="image/*" onChange={handleLogoChange} /></label>{logoDataUri && <button className="logo-remove-button" type="button" onClick={() => { setLogoDataUri(''); setLogoError(''); }}>Remove logo</button>}</div></div>{logoError && <p className="logo-upload-error" role="alert">{logoError}</p>}<label>School name<input name="schoolName" defaultValue={workspace.profile.schoolName} placeholder="Enter your school name" required /></label><div className="form-two"><label>Phone number<input name="phone" defaultValue={workspace.profile.phone} placeholder="School phone number" /></label><label>Currency<select name="currency" defaultValue={workspace.profile.currency || 'NGN'}><option value="NGN">NGN · Nigerian naira</option><option value="USD">USD · US dollar</option><option value="GBP">GBP · British pound</option><option value="GHS">GHS · Ghanaian cedi</option><option value="KES">KES · Kenyan shilling</option></select></label></div><label>School address<input name="address" defaultValue={workspace.profile.address} placeholder="School address" /></label><div className="form-two"><label>Academic session<input name="session" defaultValue={workspace.profile.session} placeholder="2026/2027" /></label><label>Current term<select name="term" defaultValue={workspace.profile.term || 'First term'}><option>First term</option><option>Second term</option><option>Third term</option></select></label></div><div className="settings-footer"><span>Signed in as {user.email || user.admissionNumber}</span><button className="button-primary" type="submit">Save school profile</button></div></form></Panel><aside className="settings-aside"><span className="aside-shield"><Shield size={19} /></span><strong>Workspace data</strong><p>This web preview stores records in this browser on this device. It is separate from the Edu-Meet mobile app.</p></aside></div></>;
+  const publicPageUrl = `${window.location.origin}/?school_code=${encodeURIComponent(schoolCode)}`;
+  return <><PageHeading eyebrow="SCHOOL WORKSPACE" title="Settings" description="Manage your school profile and academic session." /><div className="settings-layout"><Panel title="School profile" className="settings-panel"><form className="settings-form" onSubmit={(event) => onSubmit(event, logoDataUri)}><div className="logo-upload-row"><span className="logo-preview">{logoDataUri ? <img src={logoDataUri} alt="School logo preview" /> : <span>{workspace.profile.schoolName?.charAt(0).toUpperCase() || 'S'}</span>}</span><div className="logo-upload-controls"><strong>School logo</strong><small>Upload a square image, up to 10 MB.</small><label className="logo-upload-button">Choose image<input type="file" accept="image/*" onChange={handleLogoChange} /></label>{logoDataUri && <button className="logo-remove-button" type="button" onClick={() => { setLogoDataUri(''); setLogoError(''); }}>Remove logo</button>}</div></div>{logoError && <p className="logo-upload-error" role="alert">{logoError}</p>}<label>School name<input name="schoolName" defaultValue={workspace.profile.schoolName} placeholder="Enter your school name" required /></label><label>School code<input name="schoolCode" value={schoolCode} onChange={(event) => setSchoolCode(event.target.value.toUpperCase())} placeholder="EJS/2000/0001" pattern="[A-Za-z0-9]{2,8}/[0-9]{4}/[0-9]{4}" required /></label><p className="school-public-link">Public school page: <a href={publicPageUrl}>{publicPageUrl}</a></p><div className="form-two"><label>Phone number<input name="phone" defaultValue={workspace.profile.phone} placeholder="School phone number" /></label><label>Currency<select name="currency" defaultValue={workspace.profile.currency || 'NGN'}><option value="NGN">NGN  ·  Nigerian naira</option><option value="USD">USD  ·  US dollar</option><option value="GBP">GBP  ·  British pound</option><option value="GHS">GHS  ·  Ghanaian cedi</option><option value="KES">KES  ·  Kenyan shilling</option></select></label></div><label>School address<input name="address" defaultValue={workspace.profile.address} placeholder="School address" /></label><div className="form-two"><label>Academic session<input name="session" defaultValue={workspace.profile.session} placeholder="2026/2027" /></label><label>Current term<select name="term" defaultValue={workspace.profile.term || 'First term'}><option>First term</option><option>Second term</option><option>Third term</option></select></label></div>{user.role === 'admin' && <fieldset className="report-design-settings"><legend>Report card design</legend><p>Choose the layout and school colors used on student and parent report cards.</p><div className="form-two"><label>Report card template<select name="reportCardTemplate" defaultValue={workspace.profile.reportCardTemplate || 'academic-blue'}><option value="academic-blue">Academic blue</option><option value="modern">Modern</option><option value="classic">Classic</option></select></label><label>Accent color<input name="reportCardAccent" type="color" defaultValue={workspace.profile.reportCardAccent || '#0752A0'} /></label></div><label>School motto<input name="reportCardMotto" maxLength="120" defaultValue={workspace.profile.reportCardMotto || ''} placeholder="Learning today, leading tomorrow" /></label></fieldset>}<div className="settings-footer"><span>Signed in as {user.email || user.admissionNumber}</span><button className="button-primary" type="submit">Save school profile</button></div></form></Panel><aside className="settings-aside"><span className="aside-shield"><Shield size={19} /></span><strong>Workspace data</strong><p>Share your public school page to introduce your school. Only public profile details appear there.</p></aside></div></>;
+}
+function SchoolGallerySettings({ user }) {
+  const [photos, setPhotos] = useState([]);
+  const [category, setCategory] = useState(SCHOOL_GALLERY_CATEGORIES[0]);
+  const [caption, setCaption] = useState('');
+  const [galleryError, setGalleryError] = useState('');
+  const [galleryBusy, setGalleryBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (user.role !== 'admin') return () => { active = false; };
+    listSchoolGalleryPhotos(user.schoolId)
+      .then((items) => { if (active) setPhotos(items); })
+      .catch((error) => { if (active) setGalleryError(error instanceof Error ? error.message : 'Could not load school gallery photos.'); });
+    return () => { active = false; };
+  }, [user.role, user.schoolId]);
+
+  if (user.role !== 'admin') return null;
+
+  const uploadPhoto = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setGalleryError('');
+    setGalleryBusy(true);
+    try {
+      const photo = await uploadSchoolGalleryPhoto(user.schoolId, file, category, caption);
+      setPhotos((current) => [photo, ...current]);
+      setCaption('');
+    } catch (error) {
+      setGalleryError(error instanceof Error ? error.message : 'Could not upload this photo.');
+    } finally {
+      setGalleryBusy(false);
+    }
+  };
+
+  const removePhoto = async (photo) => {
+    setGalleryError('');
+    setGalleryBusy(true);
+    try {
+      await deleteSchoolGalleryPhoto(photo);
+      setPhotos((current) => current.filter((item) => item.id !== photo.id));
+    } catch (error) {
+      setGalleryError(error instanceof Error ? error.message : 'Could not remove this photo.');
+    } finally {
+      setGalleryBusy(false);
+    }
+  };
+
+  return <Panel title="Public school gallery" className="table-panel school-gallery-settings">
+    <p className="panel-description">Upload school photos and categorize them for the public school page. Images must be JPEG, PNG, or WebP and under 10 MB.</p>
+    <div className="school-gallery-upload">
+      <label>Category<select value={category} onChange={(event) => setCategory(event.target.value)}>{SCHOOL_GALLERY_CATEGORIES.map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label>Caption (optional)<input value={caption} onChange={(event) => setCaption(event.target.value)} maxLength="160" placeholder="Add a short photo caption" /></label>
+      <label className={`logo-upload-button ${galleryBusy ? 'upload-disabled' : ''}`}>{galleryBusy ? 'Uploading…' : 'Choose and upload photo'}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={uploadPhoto} disabled={galleryBusy} /></label>
+    </div>
+    {galleryError && <p className="form-alert" role="alert">{galleryError}</p>}
+    {photos.length ? <div className="school-gallery-admin-grid">{photos.map((photo) => <article key={photo.id}><img src={photo.publicUrl} alt={photo.caption || photo.category} /><div><strong>{photo.category}</strong>{photo.caption && <small>{photo.caption}</small>}<button className="text-link delete-link" type="button" onClick={() => removePhoto(photo)} disabled={galleryBusy}><Trash2 size={14} />Remove</button></div></article>)}</div> : <p className="quiet-empty">No public school photos uploaded yet.</p>}
+  </Panel>;
+}
+function StudentParentSettingsPage({ user, workspace, onUpdate, onChangePassword, onWorkspaceUpdated }) {
+  const [selectedChildId, setSelectedChildId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [avatarDataUri, setAvatarDataUri] = useState(user.avatarUrl || '');
+
+  const ownStudent = user.role === 'student'
+    ? workspace.students.find((item) => item.authUid === user.uid || item.admissionNumber === user.admissionNumber)
+    : null;
+  const childOptions = user.role === 'parent'
+    ? workspace.students
+    : [];
+  const selectedChild = childOptions.find((item) => item.id === selectedChildId) || childOptions[0];
+
+  useEffect(() => {
+    if (user.role === 'parent' && childOptions.length && !selectedChildId) {
+      setSelectedChildId(childOptions[0].id);
+    }
+  }, [user.role, childOptions, selectedChildId]);
+
+  const selectAvatar = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    setError('');
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setError('Choose a JPEG, PNG, or WebP profile photo.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Choose a profile photo smaller than 5 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setAvatarDataUri(String(reader.result || ''));
+    reader.readAsDataURL(file);
+  };
+
+  const saveProfile = async (event) => {
+    event.preventDefault();
+    setError('');
+    setNotice('');
+    setBusy(true);
+    const form = new FormData(event.currentTarget);
+    try {
+      if (user.role === 'student') {
+        const student = ownStudent;
+        await onUpdate({
+          authUid: user.uid,
+          memberId: student?.id || user.id,
+          role: 'student',
+          admissionNumber: student?.admissionNumber || user.admissionNumber,
+          name: String(form.get('name') || '').trim(),
+          phone: String(form.get('phone') || '').trim(),
+          gender: String(form.get('gender') || ''),
+          dateOfBirth: String(form.get('dateOfBirth') || ''),
+          stateOfOrigin: String(form.get('stateOfOrigin') || ''),
+          className: String(form.get('className') || ''),
+          subjects: form.getAll('subjects').map(String),
+          parentName: String(form.get('parentName') || ''),
+          parentPhone: String(form.get('parentPhone') || ''),
+          avatarUrl: avatarDataUri,
+        });
+      } else {
+        await onUpdate({
+          authUid: user.uid,
+          memberId: user.id,
+          role: 'parent',
+          name: String(form.get('name') || '').trim(),
+          phone: String(form.get('phone') || '').trim(),
+          linkedStudentAdmissionNumbers: user.linkedStudentAdmissionNumbers || [],
+        });
+        if (selectedChild) {
+          await onUpdate({
+            authUid: selectedChild.authUid,
+            memberId: selectedChild.id,
+            role: 'student',
+            admissionNumber: selectedChild.admissionNumber,
+            name: String(form.get('childName') || '').trim(),
+            phone: '',
+            gender: String(form.get('childGender') || ''),
+            dateOfBirth: String(form.get('childDateOfBirth') || ''),
+            stateOfOrigin: String(form.get('childStateOfOrigin') || ''),
+            className: String(form.get('childClassName') || ''),
+            subjects: form.getAll('childSubjects').map(String),
+            parentName: String(form.get('name') || '').trim(),
+            parentPhone: String(form.get('phone') || '').trim(),
+            avatarUrl: avatarDataUri,
+          });
+        }
+      }
+      setNotice('Profile updated successfully.');
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Could not update profile.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changePassword = async (event) => {
+    event.preventDefault();
+    setError('');
+    setNotice('');
+    const form = new FormData(event.currentTarget);
+    const password = String(form.get('password') || '');
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
+    if (password !== String(form.get('confirmPassword') || '')) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setPasswordBusy(true);
+    try {
+      await onChangePassword(password);
+      event.currentTarget.reset();
+      setNotice('Password changed successfully.');
+    } catch (changeError) {
+      setError(changeError instanceof Error ? changeError.message : 'Could not change password.');
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+
+  return <><PageHeading eyebrow="ACCOUNT SETTINGS" title="Profile settings" description="Update your profile and linked child information." />
+    <div className="settings-layout teacher-settings-layout">
+      <Panel title={user.role === 'student' ? 'My student profile' : 'My parent profile'} className="settings-panel">
+        <form className="settings-form" onSubmit={saveProfile}>
+          <label>Profile photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectAvatar} /></label>
+          {avatarDataUri && <img className="member-profile-preview" src={avatarDataUri} alt="" />}
+          <label>Full name<input name="name" defaultValue={user.name || ''} required /></label>
+          {user.role === 'parent' && <label>Phone number<input name="phone" defaultValue={user.phone || ''} required /></label>}
+          {user.role === 'student' && <>
+            <label>Phone number<input name="phone" defaultValue={user.phone || ''} /></label>
+            <label>Gender<select name="gender" defaultValue={ownStudent?.gender || user.gender || ''} required><option value="">Select gender</option><option>Male</option><option>Female</option></select></label>
+            <label>Date of birth<input name="dateOfBirth" type="date" defaultValue={ownStudent?.dateOfBirth || user.dateOfBirth || ''} required /></label>
+            <label>State of origin<input name="stateOfOrigin" defaultValue={ownStudent?.stateOfOrigin || user.stateOfOrigin || ''} required /></label>
+            <label>Class<select name="className" defaultValue={ownStudent?.className || user.className || ''}><option value="">Select class</option>{workspace.classes.map((item) => <option key={item.id} value={classLabel(item)}>{classLabel(item)}</option>)}</select></label>
+            <fieldset className="class-checkbox-field"><legend>Subjects</legend>{[...new Set([...COMMON_SUBJECTS, ...workspace.classTimetable.map((item) => item.subject)])].sort().map((subject) => <label key={subject}><input type="checkbox" name="subjects" value={subject} defaultChecked={(ownStudent?.subjects || []).includes(subject)} />{subject}</label>)}</fieldset>
+            <label>Parent / guardian name<input name="parentName" defaultValue={ownStudent?.parentName || ''} required /></label>
+            <label>Parent / guardian phone<input name="parentPhone" defaultValue={ownStudent?.parentPhone || ''} required /></label>
+          </>}
+          {user.role === 'parent' && <>
+            {childOptions.length > 1 && <label>Child<select value={selectedChildId} onChange={(event) => setSelectedChildId(event.target.value)}>{childOptions.map((child) => <option key={child.id} value={child.id}>{child.name}</option>)}</select></label>}
+            {selectedChild && <>
+              <label>Child's name<input name="childName" defaultValue={selectedChild.name || ''} required /></label>
+              <label>Admission number<input value={selectedChild.admissionNumber || ''} readOnly /></label>
+              <label>Gender<select name="childGender" defaultValue={selectedChild.gender || ''} required><option value="">Select gender</option><option>Male</option><option>Female</option></select></label>
+              <label>Date of birth<input name="childDateOfBirth" type="date" defaultValue={selectedChild.dateOfBirth || ''} required /></label>
+              <label>State of origin<input name="childStateOfOrigin" defaultValue={selectedChild.stateOfOrigin || ''} required /></label>
+              <label>Class<select name="childClassName" defaultValue={selectedChild.className || ''}><option value="">Select class</option>{workspace.classes.map((item) => <option key={item.id} value={classLabel(item)}>{classLabel(item)}</option>)}</select></label>
+              <fieldset className="class-checkbox-field"><legend>Child subjects</legend>{[...new Set([...COMMON_SUBJECTS, ...workspace.classTimetable.map((item) => item.subject)])].sort().map((subject) => <label key={subject}><input type="checkbox" name="childSubjects" value={subject} defaultChecked={(selectedChild.subjects || []).includes(subject)} />{subject}</label>)}</fieldset>
+            </>}
+          </>}
+          {error && <p className="form-alert" role="alert">{error}</p>}
+          {notice && <div className="notice-banner"><Check size={16} />{notice}</div>}
+          <div className="settings-footer"><span>Account profile</span><button className="button-primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save profile'}</button></div>
+        </form>
+      </Panel>
+      <Panel title="Change password" className="settings-panel"><form className="settings-form" onSubmit={changePassword}><PasswordInput label="New password" name="password" minLength="8" required /><PasswordInput label="Confirm password" name="confirmPassword" minLength="8" required /><div className="settings-footer"><span>Use at least 8 characters.</span><button className="button-primary" type="submit" disabled={passwordBusy}>{passwordBusy ? 'Updating…' : 'Change password'}</button></div></form></Panel>
+    </div>
+  </>;
+}
+
+function TeacherSettingsPage({ user, onSaveProfile, onChangePassword }) {
+  const [profileError, setProfileError] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [avatarFile, setAvatarFile] = useState(null);
+  const [avatarPreview, setAvatarPreview] = useState(user.avatarUrl || '');
+  useEffect(() => {
+    if (!avatarFile) {
+      setAvatarPreview(user.avatarUrl || '');
+      return undefined;
+    }
+    const previewUrl = URL.createObjectURL(avatarFile);
+    setAvatarPreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [avatarFile, user.avatarUrl]);
+  const selectAvatar = (event) => {
+    const file = event.target.files?.[0] || null;
+    event.target.value = '';
+    setProfileError('');
+    setAvatarFile(null);
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setProfileError('Choose a JPEG, PNG, or WebP profile picture.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setProfileError('Choose a profile picture smaller than 5 MB.');
+      return;
+    }
+    setAvatarFile(file);
+  };
+  const saveProfile = async (event) => {
+    event.preventDefault();
+    setProfileError('');
+    setProfileBusy(true);
+    const form = new FormData(event.currentTarget);
+    try {
+      await onSaveProfile({ name: String(form.get('name') || '').trim(), phone: String(form.get('phone') || '').trim(), avatarFile });
+      setAvatarFile(null);
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not update your profile.');
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+  const changePassword = async (event) => {
+    event.preventDefault();
+    setPasswordError('');
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const password = String(form.get('password') || '');
+    if (password.length < 8) {
+      setPasswordError('Your password must be at least 8 characters.');
+      return;
+    }
+    if (password !== String(form.get('confirmPassword') || '')) {
+      setPasswordError('The passwords do not match.');
+      return;
+    }
+    setPasswordBusy(true);
+    try {
+      await onChangePassword(password);
+      formElement.reset();
+    } catch (error) {
+      setPasswordError(error instanceof Error ? error.message : 'Could not change your password.');
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+  return <><PageHeading eyebrow="TEACHER ACCOUNT" title="Profile settings" description="Update your profile information, profile picture, and sign-in password." /><div className="settings-layout teacher-settings-layout"><Panel title="Profile" className="settings-panel"><form className="settings-form" onSubmit={saveProfile}><div className="teacher-avatar-editor"><span className="teacher-avatar-preview">{avatarPreview ? <img src={avatarPreview} alt="Teacher profile preview" /> : user.name?.slice(0, 1) || 'T'}</span><div><strong>Profile picture</strong><small>JPEG, PNG, or WebP; maximum 5 MB.</small><label className="logo-upload-button">Choose photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectAvatar} /></label></div></div><label>Full name<input name="name" defaultValue={user.name} required /></label><label>Email address<input value={user.email} readOnly /></label><label>Phone number<input name="phone" defaultValue={user.phone || ''} /></label>{profileError && <p className="form-alert" role="alert">{profileError}</p>}<div className="settings-footer"><span>Teacher account</span><button className="button-primary" type="submit" disabled={profileBusy}>{profileBusy ? 'Saving…' : 'Save profile'}</button></div></form></Panel><Panel title="Change password" className="settings-panel"><form className="settings-form" onSubmit={changePassword}><PasswordInput label="New password" name="password" minLength="8" autoComplete="new-password" required /><PasswordInput label="Confirm new password" name="confirmPassword" minLength="8" autoComplete="new-password" required />{passwordError && <p className="form-alert" role="alert">{passwordError}</p>}<div className="settings-footer"><span>Use at least 8 characters.</span><button className="button-primary" type="submit" disabled={passwordBusy}>{passwordBusy ? 'Updating…' : 'Change password'}</button></div></form></Panel></div></>;
 }
 function AccessPanel({ accountsState, setAccountsState }) { const { accounts, roleAssignments } = accountsState; const [savingUid, setSavingUid] = useState(''); const assign = (uid, role) => { if (!ROLES.includes(role) || uid === SUPER_ADMIN.uid) return; setSavingUid(uid); const updated = { ...roleAssignments, [uid]: role }; writeJson(KEYS.roles, updated); setAccountsState({ accounts, roleAssignments: updated }); setSavingUid(''); }; return <Panel title="Account access" className="access-panel"><p className="panel-description">Assign admin, teacher, or parent access. The code-provisioned super-admin role cannot be assigned.</p>{accounts.filter((account) => account.uid !== SUPER_ADMIN.uid).length ? <div className="access-list">{accounts.filter((account) => account.uid !== SUPER_ADMIN.uid).map((account) => <div className="access-row" key={account.uid}><span className="table-avatar avatar-blue">{account.name.slice(0, 1)}</span><span className="access-person"><strong>{account.name}</strong><small>{account.email}</small></span><span className="access-current">{readableRole(roleAssignments[account.uid] || 'parent')}</span><select aria-label={`Assign role to ${account.name}`} value={roleAssignments[account.uid] || 'parent'} disabled={savingUid === account.uid} onChange={(event) => assign(account.uid, event.target.value)}><option value="admin">Admin</option><option value="teacher">Teacher</option><option value="parent">Parent</option></select></div>)}</div> : <p className="quiet-empty">No school accounts are waiting for role assignment.</p>}</Panel>; }
 
 const FORM_CONFIG = {
-  studentPassword: { title: 'Reset student password', submit: 'Reset password', fields: [['password', 'New password', 'At least 8 characters', 'password']] },
-  student: { title: 'Add a student', submit: 'Add student', fields: [['name', 'Student full name', 'e.g. Ada Okafor'], ['admissionNumber', 'Admission number', 'e.g. EDU-2026-001'], ['className', 'Class and arm', 'Select a class', 'studentClass'], ['parentName', 'Parent / guardian name', 'Optional'], ['parentPhone', 'Parent phone', 'Optional'], ['password', 'Student password', 'At least 8 characters', 'password']] },
-  teacher: { title: 'Add a teacher', submit: 'Add teacher', fields: [['name', 'Teacher full name', 'Full name'], ['email', 'Teacher email address', 'name@example.com', 'email'], ['teacherType', 'Teacher category', 'Select a category', 'select', ['class', 'subject']], ['classIds', 'Assigned classes', 'Select one or more classes', 'classes'], ['subject', 'Subject taught', 'Select a subject', 'subject'], ['phone', 'Phone number', 'Optional'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
-  parent: { title: 'Add a parent / guardian', submit: 'Add parent', fields: [['name', 'Parent / guardian name', 'Full name'], ['email', 'Email address', 'name@example.com', 'email'], ['phone', 'Phone number', 'Optional'], ['studentAdmissionNumber', 'Linked student admission number', 'Optional'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
+  student: { title: 'Add a student', submit: 'Add student', fields: [['name', 'Student full name', 'e.g. Ada Okafor'], ['admissionNumber', 'Admission number', 'e.g. EDU-2026-001'], ['gender', 'Gender', 'Select gender', 'select', ['Male', 'Female']], ['dateOfBirth', 'Date of birth', '', 'date'], ['stateOfOrigin', 'State of origin', 'e.g. Lagos'], ['className', 'Class and arm', 'Select a class', 'studentClass'], ['subjects', 'Subjects the student will do', 'Select one or more subjects', 'studentSubjects'], ['parentName', 'Parent / guardian name', 'Required'], ['parentPhone', 'Parent phone number', 'Required'], ['password', 'Student password', 'At least 8 characters', 'password']] },
+  teacher: { title: 'Add a teacher', submit: 'Add teacher', fields: [['name', 'Teacher full name', 'Full name'], ['email', 'Teacher email address', 'name@example.com', 'email'], ['teacherType', 'Teacher category', 'Select a category', 'select', ['class', 'subject']], ['classIds', 'Assigned classes', 'Select one or more classes', 'classes'], ['subjects', 'Subjects taught', 'Select one or more subjects', 'subjects'], ['phone', 'Phone number', 'Optional'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
+  parent: { title: 'Add a parent / guardian', submit: 'Add parent', fields: [['name', 'Parent / guardian name', 'Full name'], ['email', 'Email address', 'name@example.com', 'email'], ['phone', 'Phone number', 'Optional'], ['studentAdmissionNumbers', 'Link children in this school', 'Select one or more students', 'multiStudent'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
   class: { title: 'Add a class', submit: 'Create class', fields: [['stage', 'School section', 'Select a section', 'select', ['Nursery', 'Primary', 'Junior Secondary', 'Senior Secondary']], ['name', 'Class name', 'Select a class', 'classLevel'], ['track', 'Senior secondary stream', 'Select a stream', 'select', ['Science', 'Art', 'Commercial']], ['arm', 'Arm', 'e.g. A'], ['capacity', 'Class capacity', 'e.g. 30', 'number']] },
   announcement: { title: 'New announcement', submit: 'Post announcement', fields: [['title', 'Announcement title', 'Required'], ['message', 'Message', 'Write the school notice', 'textarea'], ['audience', 'Audience', 'Whole school, parents, class']] },
   payment: { title: 'Record payment', submit: 'Save payment', fields: [['studentAdmissionNumber', 'Student admission number', 'Optional'], ['payerName', 'Payer name', 'Required'], ['amount', 'Amount', 'Numbers only', 'number'], ['category', 'Fee category', 'Tuition, transport, etc.'], ['method', 'Payment method', 'Cash, transfer, POS']] },
   event: { title: 'Add event or deadline', submit: 'Save event', fields: [['title', 'Event or deadline', 'Required'], ['date', 'Date', '', 'date'], ['type', 'Type', 'Exam, event, holiday, deadline']] },
-  period: { title: 'Add timetable period', submit: 'Add period', fields: [['classId', 'Class', 'Select a class', 'class'], ['day', 'Day', 'Monday', 'select', ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']], ['subject', 'Subject', 'Select a subject', 'subject'], ['teacherName', 'Teacher name', 'Optional'], ['startTime', 'Start time', '', 'time'], ['endTime', 'End time', '', 'time']] },
+  period: { title: 'Set day timetable', submit: 'Save day timetable', fields: [] },
   assessment: { title: 'Schedule a test or examination', submit: 'Schedule assessment', fields: [['classId', 'Class', 'Select a class', 'class'], ['kind', 'Assessment type', 'Test', 'select', ['Test', 'Examination', 'Quiz']], ['title', 'Assessment title', 'e.g. Mid-term assessment'], ['subject', 'Subject', 'Select a subject', 'subject'], ['date', 'Date', '', 'date'], ['startTime', 'Start time', '', 'time'], ['durationMinutes', 'Duration (minutes)', 'e.g. 60', 'number']] },
+  cbtExam: { title: 'Create a CBT exam', submit: 'Publish exam', fields: [['classId', 'Class', 'Select a class', 'class'], ['title', 'Exam title', 'e.g. Basic Science test'], ['subject', 'Subject', 'Select a subject', 'subject'], ['date', 'Exam date', '', 'date'], ['startTime', 'Start time', '', 'time'], ['durationMinutes', 'Duration (minutes)', 'e.g. 60', 'number']] },
 };
-function RecordModal({ kind, workspace, student, onClose, onSave }) {
+function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
   const config = FORM_CONFIG[kind];
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [stage, setStage] = useState('');
   const [teacherType, setTeacherType] = useState('');
+  const [studentAvatar, setStudentAvatar] = useState(null);
+  const [timetableDay, setTimetableDay] = useState(initialDay);
+  const [timetablePeriods, setTimetablePeriods] = useState(() => {
+    const existing = workspace.classTimetable.filter((period) => period.day === initialDay);
+    return existing.length
+      ? existing.map(({ classId, subject, periodType, teacherName, startTime, endTime }) => ({ classId, subject, periodType: periodType || 'Lesson', teacherName, startTime, endTime }))
+      : [{ classId: '', subject: '', periodType: 'Lesson', teacherName: '', startTime: '', endTime: '' }];
+  });
+  const [cbtQuestions, setCbtQuestions] = useState([{ text: '', options: ['', '', '', ''], correctAnswer: null }]);
   if (!config) return null;
 
-  const availableClasses = workspace.classes.filter((item) => item.status !== 'Inactive');
-  const subjectOptions = [...new Set([
+  const teacherProfile = user.role === 'teacher' && workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
+  const availableClasses = workspace.classes.filter((item) => item.status !== 'Inactive'
+    && (user.role !== 'teacher' || teacherProfile?.classIds?.includes(item.id)));
+  const allSubjectOptions = [...new Set([
     ...COMMON_SUBJECTS,
     ...workspace.classTimetable.map((item) => item.subject),
     ...workspace.scheduledAssessments.map((item) => item.subject),
     ...workspace.staff.flatMap((item) => item.subjects || []),
   ].map((subject) => String(subject || '').trim()).filter(Boolean))].sort();
+  const subjectOptions = user.role === 'teacher' && teacherProfile?.teacherType === 'subject'
+    && ['assessment', 'cbtExam'].includes(kind)
+    ? teacherProfile.subjects || []
+    : allSubjectOptions;
+
+  const selectTimetableDay = (day) => {
+    setTimetableDay(day);
+    const existing = workspace.classTimetable.filter((period) => period.day === day);
+    setTimetablePeriods(existing.length
+      ? existing.map(({ classId, subject, periodType, teacherName, startTime, endTime }) => ({ classId, subject, periodType: periodType || 'Lesson', teacherName, startTime, endTime }))
+      : [{ classId: '', subject: '', periodType: 'Lesson', teacherName: '', startTime: '', endTime: '' }]);
+  };
 
   const submit = async (event) => {
     event.preventDefault();
@@ -803,8 +2492,38 @@ function RecordModal({ kind, workspace, student, onClose, onSave }) {
     try {
       const formData = new FormData(event.currentTarget);
       const values = Object.fromEntries(formData.entries());
-      if (kind === 'teacher') values.classIds = formData.getAll('classIds');
-      if (kind === 'studentPassword') values.admissionNumber = student?.admissionNumber || '';
+      if (kind === 'period') {
+        values.day = timetableDay;
+        values.periods = timetablePeriods;
+      }
+      if (kind === 'cbtExam') {
+        if (!cbtQuestions.length) throw new Error('Add at least one question to this exam.');
+        const incompleteIndex = cbtQuestions.findIndex((question) => !question.text.trim()
+          || question.options.some((option) => !option.trim())
+          || question.correctAnswer === null);
+        if (incompleteIndex >= 0) {
+          throw new Error(`Complete the question, all four options, and correct answer for question ${incompleteIndex + 1}.`);
+        }
+        values.questions = cbtQuestions.map((question) => [
+          question.text.trim(),
+          ...question.options.map((option) => option.trim()),
+          question.correctAnswer + 1,
+        ].join(' | ')).join('\n');
+      }
+      if (kind === 'teacher') {
+        values.classIds = formData.getAll('classIds');
+        values.subjects = formData.getAll('subjects');
+      }
+      if (kind === 'student') values.subjects = formData.getAll('subjects');
+      if (kind === 'student' && studentAvatar) {
+        values.avatarDataUri = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Could not read the student profile photo.'));
+          reader.readAsDataURL(studentAvatar);
+        });
+      }
+      if (kind === 'parent') values.studentAdmissionNumbers = formData.getAll('studentAdmissionNumbers');
       await onSave(kind, values);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Could not save this record.');
@@ -813,7 +2532,7 @@ function RecordModal({ kind, workspace, student, onClose, onSave }) {
     }
   };
 
-  const requiredFields = ['name', 'admissionNumber', 'className', 'email', 'password', 'stage', 'teacherType', 'amount', 'category', 'payerName', 'date', 'classId', 'subject', 'title', 'startTime', 'endTime'];
+  const requiredFields = ['name', 'admissionNumber', 'gender', 'dateOfBirth', 'stateOfOrigin', 'className', 'parentName', 'parentPhone', 'email', 'password', 'stage', 'teacherType', 'amount', 'category', 'payerName', 'date', 'classId', 'subject', 'title', 'startTime', 'endTime'];
   return (
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -822,12 +2541,60 @@ function RecordModal({ kind, workspace, student, onClose, onSave }) {
           <button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={19} /></button>
         </header>
         <form className="modal-form" onSubmit={submit}>
-          {kind === 'studentPassword' && <p className="password-reset-target">Set a new sign-in password for <strong>{student?.name}</strong> ({student?.admissionNumber}). Share it with the student securely.</p>}
+          {kind === 'cbtExam' && <div className="cbt-question-editor">
+            <p>Add each question, its four options, and select the correct answer.</p>
+            {cbtQuestions.map((question, questionIndex) => <fieldset className="cbt-editor-card" key={questionIndex}>
+              <legend>Question {questionIndex + 1}</legend>
+              <label className="cbt-editor-stem">Question text<textarea value={question.text} rows="3" onChange={(inputEvent) => setCbtQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, text: inputEvent.target.value } : item))} required /></label>
+              <div className="cbt-editor-options">
+                {question.options.map((option, optionIndex) => <div className="cbt-editor-option" key={optionIndex}><label htmlFor={`cbt-option-${questionIndex}-${optionIndex}`}>Option {String.fromCharCode(65 + optionIndex)}</label><input id={`cbt-option-${questionIndex}-${optionIndex}`} type="text" value={option} onChange={(inputEvent) => setCbtQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, options: item.options.map((value, choiceIndex) => choiceIndex === optionIndex ? inputEvent.target.value : value) } : item))} required /><label className="cbt-correct-choice"><input type="radio" name={`correct-answer-${questionIndex}`} checked={question.correctAnswer === optionIndex} onChange={() => setCbtQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, correctAnswer: optionIndex } : item))} required />Correct answer</label></div>)}
+              </div>
+              {cbtQuestions.length > 1 && <button type="button" className="cbt-remove-question" onClick={() => setCbtQuestions((current) => current.filter((_, index) => index !== questionIndex))}><Trash2 size={14} />Remove question</button>}
+            </fieldset>)}
+            <button type="button" className="button-secondary cbt-add-question" onClick={() => setCbtQuestions((current) => [...current, { text: '', options: ['', '', '', ''], correctAnswer: null }])}><Plus size={15} />Add question</button>
+          </div>}
           <div className="modal-fields">
+            {kind === 'student' && <label>Student profile photo (required)<input type="file" accept="image/jpeg,image/png,image/webp" required onChange={(event) => {
+              const file = event.target.files?.[0] || null;
+              if (!file) {
+                setStudentAvatar(null);
+                return;
+              }
+              if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+                setError('Choose a JPEG, PNG, or WebP student profile photo.');
+                setStudentAvatar(null);
+                event.target.value = '';
+                return;
+              }
+              if (file.size > 5 * 1024 * 1024) {
+                setError('Choose a student profile photo smaller than 5 MB.');
+                setStudentAvatar(null);
+                event.target.value = '';
+                return;
+              }
+              setError('');
+              setStudentAvatar(file);
+            }} /></label>}
+            {kind === 'period' && <>
+              <label>Day<select value={timetableDay} onChange={(event) => selectTimetableDay(event.target.value)}>{WEEK_DAYS.map((day) => <option key={day}>{day}</option>)}</select></label>
+              <div className="timetable-period-editor">
+                {timetablePeriods.map((period, periodIndex) => <fieldset className="timetable-period-card" key={periodIndex}>
+                  <legend>Period {periodIndex + 1}</legend>
+                  <label>Class<select value={period.classId} onChange={(event) => setTimetablePeriods((current) => current.map((item, index) => index === periodIndex ? { ...item, classId: event.target.value } : item))} required><option value="">Select a class</option>{availableClasses.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>
+                  <label>Period type<select value={period.periodType || 'Lesson'} onChange={(event) => setTimetablePeriods((current) => current.map((item, index) => index === periodIndex ? { ...item, periodType: event.target.value, subject: event.target.value === 'Lesson' || event.target.value === 'Other' ? '' : event.target.value } : item))}>{TIMETABLE_PERIOD_TYPES.map((type) => <option key={type}>{type}</option>)}</select></label>
+                  {(period.periodType || 'Lesson') === 'Lesson' && <label>Subject<select value={period.subject} onChange={(event) => setTimetablePeriods((current) => current.map((item, index) => index === periodIndex ? { ...item, subject: event.target.value } : item))} required><option value="">Select a subject</option>{subjectOptions.map((subject) => <option key={subject} value={subject}>{subject}</option>)}</select></label>}
+                  {period.periodType === 'Other' && <label>Activity name<input value={period.subject} onChange={(event) => setTimetablePeriods((current) => current.map((item, index) => index === periodIndex ? { ...item, subject: event.target.value } : item))} placeholder="Enter activity name" required /></label>}
+                  <label>Teacher (optional)<select value={period.teacherName} onChange={(event) => setTimetablePeriods((current) => current.map((item, index) => index === periodIndex ? { ...item, teacherName: event.target.value } : item))}><option value="">Not assigned</option>{workspace.staff.filter((item) => item.role === 'teacher').map((teacher) => <option key={teacher.id} value={teacher.name}>{teacher.name}</option>)}</select></label>
+                  <div className="form-two"><label>Start time<input type="time" value={period.startTime} onChange={(event) => setTimetablePeriods((current) => current.map((item, index) => index === periodIndex ? { ...item, startTime: event.target.value } : item))} required /></label><label>End time<input type="time" value={period.endTime} onChange={(event) => setTimetablePeriods((current) => current.map((item, index) => index === periodIndex ? { ...item, endTime: event.target.value } : item))} required /></label></div>
+                  {timetablePeriods.length > 1 && <button className="timetable-remove-period" type="button" onClick={() => setTimetablePeriods((current) => current.filter((_, index) => index !== periodIndex))}><Trash2 size={14} />Remove period</button>}
+                </fieldset>)}
+                <button className="button-secondary timetable-add-period" type="button" onClick={() => setTimetablePeriods((current) => [...current, { classId: '', subject: '', periodType: 'Lesson', teacherName: '', startTime: '', endTime: '' }])}><Plus size={15} />Add period</button>
+              </div>
+            </>}
             {config.fields.map(([name, label, placeholder, type = 'text', options]) => {
-              if (kind === 'teacher' && name === 'subject' && teacherType !== 'subject') return null;
+              if (kind === 'teacher' && name === 'subjects' && teacherType !== 'subject') return null;
               if (type === 'textarea') {
-                return <label key={name}>{label}<textarea name={name} placeholder={placeholder} rows="4" required={['title', 'message'].includes(name)} /></label>;
+                return <label key={name}>{label}<textarea name={name} placeholder={placeholder} rows="4" required={['title', 'message', 'questions'].includes(name)} /></label>;
               }
               if (type === 'select') {
                 return (
@@ -865,8 +2632,20 @@ function RecordModal({ kind, workspace, student, onClose, onSave }) {
                   </fieldset>
                 );
               }
+              if (type === 'subjects') {
+                return <fieldset key={name} className="class-checkbox-field"><legend>{label}</legend>{subjectOptions.map((subject) => <label key={subject}><input type="checkbox" name={name} value={subject} />{subject}</label>)}</fieldset>;
+              }
+              if (type === 'studentSubjects') {
+                return <fieldset key={name} className="class-checkbox-field"><legend>{label}</legend>{allSubjectOptions.length ? allSubjectOptions.map((subject) => <label key={subject}><input type="checkbox" name={name} value={subject} />{subject}</label>) : <small>No subjects are available. Add subjects to the school timetable first.</small>}</fieldset>;
+              }
+              if (type === 'multiStudent') {
+                return <fieldset key={name} className="class-checkbox-field"><legend>{label}</legend>{workspace.students.length ? workspace.students.map((item) => <label key={item.id}><input type="checkbox" name={name} value={item.admissionNumber} />{item.name}  ·  {item.admissionNumber}  ·  {item.className}</label>) : <small>Add students before linking a parent account.</small>}</fieldset>;
+              }
               if (type === 'subject') {
                 return <label key={name}>{label}<select name={name} defaultValue="" required={requiredFields.includes(name)}><option value="" disabled>{placeholder}</option>{subjectOptions.map((subject) => <option key={subject} value={subject}>{subject}</option>)}</select></label>;
+              }
+              if (type === 'password') {
+                return <PasswordInput key={name} label={label} name={name} placeholder={placeholder} minLength="8" autoComplete="new-password" required={requiredFields.includes(name)} />;
               }
               return <label key={name}>{label}<input name={name} type={type} placeholder={placeholder} min={type === 'number' ? '0' : undefined} minLength={type === 'password' ? 8 : undefined} required={requiredFields.includes(name)} /></label>;
             })}
@@ -884,7 +2663,11 @@ function RecordModal({ kind, workspace, student, onClose, onSave }) {
 
 function IdCardDialog({ card, workspace, onClose }) {
   const { person, type, identifier } = card;
-  const schoolName = workspace.profile.schoolName || 'Your school';
+  const schoolName = schoolDisplayName(workspace);
+  const schoolMotto = workspace.profile.motto || workspace.profile.reportCardMotto || 'Knowledge, Discipline and Excellence';
+  const idAccent = /^#[0-9A-F]{6}$/i.test(workspace.profile.reportCardAccent || '')
+    ? workspace.profile.reportCardAccent
+    : '#0752A0';
   const assignedClasses = (person.classIds || [])
     .map((classId) => workspace.classes.find((schoolClass) => schoolClass.id === classId))
     .filter(Boolean)
@@ -892,7 +2675,7 @@ function IdCardDialog({ card, workspace, onClose }) {
   const detail = type === 'Student'
     ? person.className || 'Class not assigned'
     : assignedClasses.join(', ') || 'Teacher';
-  return <div className="modal-backdrop id-card-backdrop"><section className="id-card-dialog" role="dialog" aria-modal="true" aria-labelledby="id-card-dialog-title"><header className="id-card-dialog-header"><div><span className="eyebrow">ID CARD GENERATED</span><h2 id="id-card-dialog-title">{type} ID card</h2></div><button className="icon-button" onClick={onClose} aria-label="Close ID card"><X size={19} /></button></header><article className="print-id-card"><div className="print-id-card-top"><span className="print-id-logo">{workspace.profile.logoDataUri ? <img src={workspace.profile.logoDataUri} alt="" /> : <School size={23} />}</span><span className="print-id-school"><strong>{schoolName}</strong><small>OFFICIAL {type.toUpperCase()} IDENTIFICATION</small></span></div><div className="print-id-content"><div className="print-id-photo"><span>{person.name?.trim().charAt(0).toUpperCase() || '?'}</span></div><div className="print-id-details"><small>{type.toUpperCase()}</small><h3>{person.name}</h3><span>{detail}</span><div className="print-id-number"><small>{type === 'Student' ? 'ADMISSION NUMBER' : 'STAFF ID'}</small><strong>{identifier}</strong></div></div></div><footer className="print-id-footer"><span>EDU-MEET SCHOOL WORKSPACE</span><span>{workspace.profile.session || '2026/2027'}</span></footer></article><p className="id-card-hint">Print this card or choose “Save as PDF” in the print dialog.</p><div className="id-card-dialog-actions"><button className="button-secondary" onClick={onClose}>Close</button><button className="button-primary" onClick={() => window.print()}><Printer size={16} /> Print ID card</button></div></section></div>;
+  return <div className="modal-backdrop id-card-backdrop"><section className="id-card-dialog" role="dialog" aria-modal="true" aria-labelledby="id-card-dialog-title"><header className="id-card-dialog-header"><div><span className="eyebrow">ID CARD GENERATED</span><h2 id="id-card-dialog-title">{type} ID card</h2></div><button className="icon-button" onClick={onClose} aria-label="Close ID card"><X size={19} /></button></header><article className="print-id-card print-id-card-school" style={{ '--id-accent': idAccent }}><div className="print-id-card-waves" aria-hidden="true"><span /><span /><span /></div><header className="print-id-card-brand">{workspace.profile.logoDataUri ? <img src={workspace.profile.logoDataUri} alt="" /> : <span className="print-id-logo-fallback"><School size={17} /></span>}<div><strong>{schoolName}</strong><small>{schoolMotto}</small></div></header><div className="print-id-card-body"><div className="print-id-photo">{person.avatarUrl || person.photoUrl ? <img src={person.avatarUrl || person.photoUrl} alt={person.name} /> : <span>{person.name?.trim().charAt(0).toUpperCase() || '?'}</span>}</div><div className="print-id-details"><span className="print-id-role">{type.toUpperCase()}</span><h3>{person.name}</h3><span className="print-id-detail">{detail}</span><div className="print-id-number"><small>{type === 'Student' ? 'ADMISSION NUMBER' : 'STAFF ID'}</small><strong>{identifier}</strong></div></div></div><footer className="print-id-footer"><span>{type === 'Student' ? 'STUDENT IDENTITY CARD' : 'STAFF IDENTITY CARD'}</span><span>{workspace.profile.session || '2026/2027'}</span></footer></article><p className="id-card-hint">Print this card or choose “Save as PDF” in the print dialog.</p><div className="id-card-dialog-actions"><button className="button-secondary" onClick={onClose}>Close</button><button className="button-primary" onClick={() => window.print()}><Printer size={16} /> Print ID card</button></div></section></div>;
 }
 
 export default App;

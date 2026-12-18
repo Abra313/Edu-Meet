@@ -3,11 +3,13 @@ import { registerSW } from 'virtual:pwa-register';
 export function setupPwa() {
   if (!('serviceWorker' in navigator)) return;
 
-  const updateSW = registerSW({
+  let updateSW;
+  updateSW = registerSW({
     immediate: true,
     onNeedRefresh() {
       const event = new CustomEvent('pwa:needs-refresh', { detail: { message: 'A new Edu-Meet version is ready. Save your work and reload to update.' } });
       window.dispatchEvent(event);
+      if (typeof updateSW === 'function') updateSW(true);
     },
     onOfflineReady() {
       const event = new CustomEvent('pwa:offline-ready', { detail: { message: 'Edu-Meet is ready to work offline.' } });
