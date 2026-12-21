@@ -20,17 +20,17 @@ Deno.serve(async (request) => {
   if (request.method !== 'POST') return response({ error: 'Method not allowed.' }, 405);
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
-  const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   const authorization = request.headers.get('Authorization');
-  if (!supabaseUrl || !anonKey || !serviceRoleKey || !authorization) {
+  const accessToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+  if (!supabaseUrl || !serviceRoleKey) {
     return response({ error: 'Supabase function is not configured.' }, 500);
   }
+  if (!accessToken) return response({ error: 'No sign-in token reached the school-member service. Refresh the page and sign in again.' }, 401);
 
-  const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: authorization } } });
   const adminClient = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
-  const { data: authData, error: authError } = await userClient.auth.getUser();
-  if (authError || !authData.user) return response({ error: 'Sign in as a school administrator first.' }, 401);
+  const { data: authData, error: authError } = await adminClient.auth.getUser(accessToken);
+  if (authError || !authData.user) return response({ error: 'Your sign-in session is invalid or expired. Sign in again.' }, 401);
 
   const { data: adminProfile, error: profileError } = await adminClient
     .from('profiles')
@@ -44,6 +44,72 @@ Deno.serve(async (request) => {
   try { body = await request.json(); } catch { return response({ error: 'Invalid request body.' }, 400); }
   const isAdmin = adminProfile.role === 'admin';
   const isClassTeacher = adminProfile.role === 'teacher' && adminProfile.teacher_type === 'class';
+  if (body.action === 'generate_student_credentials') {
+    if (adminProfile.role !== 'parent') {
+      return response({ error: 'Only a parent can request login details for a linked child.' }, 403);
+    }
+
+    const admissionNumber = String(body.admissionNumber || '').trim().toUpperCase();
+    if (!admissionNumber) return response({ error: 'Choose a linked student.' }, 400);
+    const { data: parentProfile, error: parentError } = await adminClient
+      .from('profiles')
+      .select('linked_student_admission_numbers, linked_student_admission_number')
+      .eq('id', authData.user.id)
+      .eq('school_id', adminProfile.school_id)
+      .maybeSingle();
+    if (parentError) return response({ error: parentError.message }, 500);
+    const linkedNumbers = new Set([
+      ...(Array.isArray(parentProfile?.linked_student_admission_numbers) ? parentProfile.linked_student_admission_numbers : []),
+      parentProfile?.linked_student_admission_number || '',
+    ].map((number) => String(number).trim().toUpperCase()).filter(Boolean));
+    if (!linkedNumbers.has(admissionNumber)) {
+      return response({ error: 'You can request login details only for a linked child.' }, 403);
+    }
+
+    const { data: studentProfile, error: studentError } = await adminClient
+      .from('profiles')
+      .select('id, status')
+      .eq('school_id', adminProfile.school_id)
+      .eq('role', 'student')
+      .eq('admission_number', admissionNumber)
+      .maybeSingle();
+    if (studentError) return response({ error: studentError.message }, 500);
+    if (!studentProfile) return response({ error: 'This student was not found in your school.' }, 404);
+    if (studentProfile.status !== 'Active') return response({ error: 'This student account is inactive.' }, 403);
+
+    const { data: savedWorkspace, error: workspaceError } = await adminClient
+      .from('school_workspaces')
+      .select('data')
+      .eq('school_id', adminProfile.school_id)
+      .maybeSingle();
+    if (workspaceError) return response({ error: workspaceError.message }, 500);
+    const idCardPrice = Number(savedWorkspace?.data?.profile?.idCardPrice ?? 0);
+    if (!Number.isFinite(idCardPrice) || idCardPrice < 0) {
+      return response({ error: 'The school ID-card price is not valid. Contact the school administrator.' }, 500);
+    }
+    if (idCardPrice > 0) {
+      const { data: accessGrant, error: grantError } = await adminClient
+        .from('school_demo_access_grants')
+        .select('user_id')
+        .eq('school_id', adminProfile.school_id)
+        .eq('user_id', studentProfile.id)
+        .eq('feature', 'id_card')
+        .eq('scope_key', `admission:${admissionNumber}`)
+        .eq('mode', 'demo')
+        .maybeSingle();
+      if (grantError) return response({ error: grantError.message }, 500);
+      if (!accessGrant) return response({ error: 'Unlock this student’s ID card before requesting login details.' }, 403);
+    }
+
+    const temporaryPassword = Array.from(crypto.getRandomValues(new Uint8Array(18)), (byte) =>
+      byte.toString(16).padStart(2, '0')).join('');
+    const { error: passwordError } = await adminClient.auth.admin.updateUserById(studentProfile.id, {
+      password: temporaryPassword,
+    });
+    if (passwordError) return response({ error: passwordError.message }, 400);
+    return response({ admissionNumber, temporaryPassword, passwordReset: true });
+  }
+
   if (body.action === 'delete_member') {
     if (adminProfile.role !== 'admin') return response({ error: 'Only school administrators can delete school members.' }, 403);
     const authUid = String(body.authUid || '');
@@ -134,9 +200,18 @@ Deno.serve(async (request) => {
     const authUid = String(body.authUid || '');
     const memberId = String(body.memberId || '');
     const role = String(body.role || '');
-    if (!authUid || !memberId || !['student', 'parent'].includes(role)) {
+    if (!authUid || !memberId || !['student', 'parent', 'teacher'].includes(role)) {
       return response({ error: 'Choose a valid member profile to update.' }, 400);
     }
+    const { data: targetProfile, error: targetError } = await adminClient
+      .from('profiles')
+      .select('id, role, admission_number, class_name, avatar_url, staff_id, class_ids, teacher_type, teacher_subject, teacher_subjects')
+      .eq('id', authUid)
+      .eq('school_id', adminProfile.school_id)
+      .maybeSingle();
+    if (targetError) return response({ error: targetError.message }, 500);
+    if (!targetProfile || targetProfile.role !== role) return response({ error: 'This member was not found.' }, 404);
+
     if (!isAdmin && !(role === 'student' && isClassTeacher)) {
       if (adminProfile.role === 'student' && role === 'student' && authUid === authData.user.id) {
         // Student may edit only their own profile.
@@ -162,14 +237,6 @@ Deno.serve(async (request) => {
         return response({ error: 'Only administrators, class teachers, and linked account owners can edit profiles.' }, 403);
       }
     }
-    const { data: targetProfile, error: targetError } = await adminClient
-      .from('profiles')
-      .select('id, role, admission_number, class_name, avatar_url')
-      .eq('id', authUid)
-      .eq('school_id', adminProfile.school_id)
-      .maybeSingle();
-    if (targetError) return response({ error: targetError.message }, 500);
-    if (!targetProfile || targetProfile.role !== role) return response({ error: 'This member was not found.' }, 404);
 
     if (role === 'student' && isClassTeacher) {
       const assignedClassIds = Array.isArray(adminProfile.class_ids) ? adminProfile.class_ids.map(String) : [];
@@ -196,6 +263,11 @@ Deno.serve(async (request) => {
     const linkedNumbers = Array.isArray(body.linkedStudentAdmissionNumbers)
       ? [...new Set(body.linkedStudentAdmissionNumbers.map((number) => String(number).trim().toUpperCase()).filter(Boolean))]
       : [];
+    const teacherType = String(body.teacherType || 'class') === 'subject' ? 'subject' : 'class';
+    const classIds = Array.isArray(body.classIds)
+      ? [...new Set(body.classIds.map((id) => String(id).trim()).filter(Boolean))]
+      : [];
+    const teacherSubjects = teacherType === 'subject' ? subjectList : [];
     let updatedAvatarUrl = String(body.avatarUrl || '');
     if (role === 'student' && updatedAvatarUrl.startsWith('data:image/')) {
       const match = updatedAvatarUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/);
@@ -227,10 +299,29 @@ Deno.serve(async (request) => {
       profileUpdate.date_of_birth = String(body.dateOfBirth).trim();
       profileUpdate.state = String(body.stateOfOrigin).trim();
       profileUpdate.class_name = String(body.className || '').trim();
-    } else {
+    } else if (role === 'parent') {
       if (!linkedNumbers.length) return response({ error: 'Assign at least one child to the parent.' }, 400);
       profileUpdate.linked_student_admission_numbers = linkedNumbers;
       profileUpdate.linked_student_admission_number = linkedNumbers[0];
+    } else {
+      if (!classIds.length) return response({ error: 'Assign the teacher to at least one class.' }, 400);
+      if (teacherType === 'subject' && !teacherSubjects.length) {
+        return response({ error: 'Choose at least one subject for this subject teacher.' }, 400);
+      }
+      const { data: schoolWorkspace, error: schoolWorkspaceError } = await adminClient
+        .from('school_workspaces')
+        .select('data')
+        .eq('school_id', adminProfile.school_id)
+        .maybeSingle();
+      if (schoolWorkspaceError) return response({ error: schoolWorkspaceError.message }, 500);
+      const schoolClassIds = new Set((schoolWorkspace?.data?.classes || []).map((schoolClass: Record<string, unknown>) => String(schoolClass.id)));
+      if (classIds.some((id) => !schoolClassIds.has(id))) {
+        return response({ error: 'Choose classes that belong to this school.' }, 400);
+      }
+      profileUpdate.class_ids = classIds;
+      profileUpdate.teacher_type = teacherType;
+      profileUpdate.teacher_subjects = teacherSubjects;
+      profileUpdate.teacher_subject = teacherSubjects[0] || '';
     }
 
     const { error: updateError } = await adminClient.from('profiles').update(profileUpdate).eq('id', authUid).eq('school_id', adminProfile.school_id);
@@ -260,10 +351,17 @@ Deno.serve(async (request) => {
             subjects: subjectList,
             parentName: String(body.parentName || ''),
             parentPhone: String(body.parentPhone || ''),
-          } : {
+          } : role === 'parent' ? {
             role: 'parent',
             studentAdmissionNumbers: linkedNumbers,
             studentAdmissionNumber: linkedNumbers[0],
+          } : {
+            role: 'teacher',
+            teacherType,
+            classIds,
+            subjects: teacherSubjects,
+            subject: teacherSubjects[0] || '',
+            staffId: targetProfile.staff_id || record.staffId || '',
           }),
         }
         : record
@@ -282,7 +380,7 @@ Deno.serve(async (request) => {
   const role = String(body.role || '');
   const name = String(body.name || '').trim();
   const password = String(body.password || '');
-  const admissionNumber = String(body.admissionNumber || '').trim().toUpperCase();
+  let admissionNumber = String(body.admissionNumber || '').trim().toUpperCase();
   const email = String(body.email || '').trim().toLowerCase();
   const gender = String(body.gender || '').trim();
   const dateOfBirth = String(body.dateOfBirth || '').trim();
@@ -301,8 +399,10 @@ Deno.serve(async (request) => {
       ? [String(body.linkedStudentAdmissionNumber).trim().toUpperCase()]
       : [];
   if (!['teacher', 'parent', 'student'].includes(role)) return response({ error: 'Unsupported school member role.' }, 400);
+  if (!isAdmin && !(role === 'student' && isClassTeacher)) {
+    return response({ error: 'Only school administrators can add staff and parents; class teachers may add students.' }, 403);
+  }
   if (!name || password.length < 8) return response({ error: 'A full name and password of at least 8 characters are required.' }, 400);
-  if (role === 'student' && !admissionNumber) return response({ error: 'Admission number is required.' }, 400);
   if (role === 'student' && !['Male', 'Female'].includes(gender)) return response({ error: 'Select the student gender.' }, 400);
   if (role === 'student' && !dateOfBirth) return response({ error: 'Enter the student date of birth.' }, 400);
   if (role === 'student' && !stateOfOrigin) return response({ error: 'Enter the student state of origin.' }, 400);
@@ -333,9 +433,6 @@ Deno.serve(async (request) => {
   if (schoolError) {
     return response({ error: schoolError.message }, 500);
   }
-  const authEmail = role === 'student'
-    ? await studentEmail(adminProfile.school_id, admissionNumber)
-    : email;
   const staffId = role === 'teacher' ? String(body.staffId || '') : null;
   const teacherType = role === 'teacher' ? (String(body.teacherType || 'class') === 'subject' ? 'subject' : 'class') : null;
   const teacherSubject = role === 'teacher' ? (teacherSubjects[0] || String(body.subject || '').trim()) : '';
@@ -345,6 +442,14 @@ Deno.serve(async (request) => {
     : null;
   if (!workspaceRecord || typeof workspaceRecord.id !== 'string' || workspaceRecord.name !== name) {
     return response({ error: 'Member workspace record is invalid.' }, 400);
+  }
+  if (role === 'student') {
+    const { data: generatedNumber, error: matricError } = await adminClient.rpc('generate_student_matric_number', {
+      target_school_id: adminProfile.school_id,
+    });
+    if (matricError) return response({ error: matricError.message }, 400);
+    admissionNumber = String(generatedNumber || '').trim().toUpperCase();
+    if (!admissionNumber) return response({ error: 'Could not generate a matric number for this student.' }, 500);
   }
   if (role === 'teacher' && classIds.length === 0) return response({ error: 'Assign the teacher to at least one class.' }, 400);
   if (role === 'teacher' && teacherType === 'subject' && !teacherSubjects.length && !teacherSubject) return response({ error: 'Choose at least one subject for this subject teacher.' }, 400);
@@ -360,6 +465,9 @@ Deno.serve(async (request) => {
     }
   }
 
+  const authEmail = role === 'student'
+    ? await studentEmail(adminProfile.school_id, admissionNumber)
+    : email;
   const { data: createdAuth, error: createError } = await adminClient.auth.admin.createUser({
     email: authEmail,
     password,
@@ -446,6 +554,7 @@ Deno.serve(async (request) => {
   const record = {
     ...workspaceRecord,
     id: workspaceRecord.id,
+    ...(role === 'student' ? { admissionNumber } : {}),
     authUid: createdAuth.user.id,
     email: role === 'student' ? '' : email,
     avatarUrl: role === 'student' ? avatarUrl : '',
@@ -472,5 +581,6 @@ Deno.serve(async (request) => {
     schoolName: school?.name || 'Your school',
     avatarUrl,
     staffId,
+    ...(role === 'student' ? { admissionNumber } : {}),
   });
 });

@@ -8,7 +8,19 @@ const emptyWorkspace = {
 };
 
 const localDemoAccessKey = (user) => `@edu-meet/demo-access/${user.schoolId}/${user.uid}`;
+export const isUuid = (value) => typeof value === 'string'
+  && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+const assertSchoolUuid = (schoolId) => {
+  if (!isUuid(schoolId)) {
+    throw new Error('This action needs a valid school account. Reconnect while online or contact your school administrator.');
+  }
+};
 const isMissingDemoAccessSchema = (error) => ['PGRST202', 'PGRST205', '42P01'].includes(error?.code);
+const isMissingAdminSignatureColumn = (error) => {
+  const message = `${error?.message || ''} ${error?.details || ''}`;
+  return /admin_signature_url/i.test(message)
+    && (['42703', 'PGRST204'].includes(error?.code) || /column .* does not exist|schema cache/i.test(message));
+};
 
 function readLocalDemoAccess(user) {
   try {
@@ -33,6 +45,61 @@ export function normalizeWorkspace(value) {
   ]));
 }
 
+export async function loadAuthenticatedContext(authUser) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+
+  const { data: isPlatformAdmin, error } = await supabase.rpc('is_platform_admin');
+  if (error) {
+    if (['PGRST202', '42883'].includes(error.code)) return loadSchoolContext(authUser);
+    throw error;
+  }
+  if (!isPlatformAdmin) return loadSchoolContext(authUser);
+
+  const workspace = normalizeWorkspace(null);
+  workspace.profile.schoolName = 'Edu-Meet Platform';
+  return {
+    user: {
+      uid: authUser.id,
+      id: authUser.id,
+      name: authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'Platform administrator',
+      email: authUser.email || '',
+      schoolId: '',
+      schoolName: 'Edu-Meet Platform',
+      role: 'super-admin',
+      status: 'Active',
+      phone: '',
+    },
+    workspace,
+  };
+}
+
+export async function getPlatformAdminDashboard() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+
+  const { data, error } = await supabase.rpc('get_platform_admin_dashboard');
+  if (error) {
+    if (error.code === '42501') throw new Error('This account is not authorized to view platform data.');
+    throw new Error(error.message || 'Could not load platform dashboard data.');
+  }
+  if (!data || !Array.isArray(data.schools) || !data.totals) {
+    throw new Error('The platform dashboard returned incomplete data.');
+  }
+  return data;
+}
+
+export async function deleteInactivePlatformSchool(schoolId) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+
+  const { error } = await supabase.rpc('delete_inactive_platform_school', {
+    target_school_id: schoolId,
+  });
+  if (error) {
+    if (error.code === '42501') throw new Error('This account is not authorized to delete schools.');
+    throw new Error(error.message || 'Could not delete the inactive school.');
+  }
+}
+
 export async function loadSchoolContext(authUser) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
 
@@ -41,7 +108,7 @@ export async function loadSchoolContext(authUser) {
     id: authUser.id,
     name: authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'School user',
     email: authUser.email || '',
-    schoolId: authUser.user_metadata?.school_id || 'local-school',
+    schoolId: authUser.user_metadata?.school_id || '',
     schoolName: ['Your school', 'School name', 'SCHOOL'].includes(authUser.user_metadata?.school_name)
       ? ''
       : authUser.user_metadata?.school_name || '',
@@ -60,7 +127,10 @@ export async function loadSchoolContext(authUser) {
   if (profileError && profileError.code !== 'PGRST116') throw profileError;
   const profile = Array.isArray(profileRows) && profileRows.length ? profileRows[0] : null;
 
-  const schoolId = profile?.school_id || authUser.user_metadata?.school_id || fallbackUser.schoolId;
+  const schoolId = profile?.school_id || authUser.user_metadata?.school_id || '';
+  if (!isUuid(schoolId)) {
+    throw new Error('This account is not linked to a valid school. Contact your school administrator.');
+  }
   const { data: schoolRows = [], error: schoolError } = await supabase
     .from('schools')
     .select('name, school_code, phone, address, logo_url, motto')
@@ -68,11 +138,73 @@ export async function loadSchoolContext(authUser) {
     .limit(1);
   if (schoolError && schoolError.code !== 'PGRST116') throw schoolError;
   const school = Array.isArray(schoolRows) && schoolRows.length ? schoolRows[0] : null;
+  let adminSignatureUrl = '';
+  let adminSignatureUnavailable = false;
+  if (school) {
+    const { data: signatureRow, error: signatureError } = await supabase
+      .from('schools')
+      .select('admin_signature_url')
+      .eq('id', schoolId)
+      .maybeSingle();
+    if (signatureError && isMissingAdminSignatureColumn(signatureError)) {
+      adminSignatureUnavailable = true;
+    } else if (signatureError) {
+      throw signatureError;
+    } else {
+      adminSignatureUrl = signatureRow?.admin_signature_url || '';
+    }
+  }
 
   const { data: workspaceData, error: workspaceError } = await supabase.rpc('get_my_school_workspace');
   if (workspaceError && workspaceError.code !== 'PGRST116') throw workspaceError;
 
   const workspace = normalizeWorkspace(workspaceData && typeof workspaceData === 'object' ? workspaceData : null);
+  if (profile?.role === 'admin') {
+    const { data: staffProfiles, error: staffProfilesError } = await supabase
+      .from('profiles')
+      .select('id, role, full_name, email, phone, staff_id, class_ids, teacher_type, teacher_subject, teacher_subjects, linked_student_admission_number, linked_student_admission_numbers, status')
+      .eq('school_id', schoolId)
+      .in('role', ['teacher', 'parent']);
+    if (staffProfilesError) throw staffProfilesError;
+
+    const matchedWorkspaceRecords = new Set();
+    const directoryStaff = (staffProfiles || []).map((staffProfile) => {
+      const email = String(staffProfile.email || '').toLowerCase();
+      const existing = workspace.staff.find((record) =>
+        record.authUid === staffProfile.id
+        || record.id === staffProfile.id
+        || (email && String(record.email || '').toLowerCase() === email)
+      );
+      if (existing) matchedWorkspaceRecords.add(existing);
+      const linkedAdmissions = Array.isArray(staffProfile.linked_student_admission_numbers)
+        ? staffProfile.linked_student_admission_numbers
+        : staffProfile.linked_student_admission_number ? [staffProfile.linked_student_admission_number] : [];
+      return {
+        ...existing,
+        id: existing?.id || staffProfile.id,
+        authUid: staffProfile.id,
+        name: staffProfile.full_name || existing?.name || '',
+        email: staffProfile.email || existing?.email || '',
+        phone: staffProfile.phone || existing?.phone || '',
+        role: staffProfile.role,
+        status: staffProfile.status || existing?.status || 'Active',
+        ...(staffProfile.role === 'teacher' ? {
+          staffId: staffProfile.staff_id || existing?.staffId || '',
+          teacherType: staffProfile.teacher_type || existing?.teacherType || 'class',
+          classIds: Array.isArray(staffProfile.class_ids) ? staffProfile.class_ids : existing?.classIds || [],
+          subject: staffProfile.teacher_subject || existing?.subject || '',
+          subjects: Array.isArray(staffProfile.teacher_subjects) ? staffProfile.teacher_subjects : existing?.subjects || [],
+        } : {
+          studentAdmissionNumber: linkedAdmissions[0] || existing?.studentAdmissionNumber || '',
+          studentAdmissionNumbers: linkedAdmissions.length ? linkedAdmissions : existing?.studentAdmissionNumbers || [],
+        }),
+      };
+    });
+    workspace.staff = [
+      ...directoryStaff,
+      ...workspace.staff.filter((record) => !matchedWorkspaceRecords.has(record)),
+    ];
+  }
   workspace.profile = {
     ...workspace.profile,
     schoolName: school?.name || fallbackUser.schoolName,
@@ -80,6 +212,8 @@ export async function loadSchoolContext(authUser) {
     phone: school?.phone || workspace.profile.phone || '',
     address: school?.address || workspace.profile.address || '',
     logoDataUri: school?.logo_url || workspace.profile.logoDataUri || '',
+    adminSignatureUrl,
+    adminSignatureUnavailable,
     reportCardMotto: school?.motto || workspace.profile.reportCardMotto || '',
     name: profile?.full_name || fallbackUser.name,
     email: authUser.email || profile?.email || fallbackUser.email,
@@ -139,6 +273,7 @@ export async function loadSchoolContext(authUser) {
     dateOfBirth: profile?.date_of_birth || '',
     stateOfOrigin: profile?.state || '',
     avatarUrl: profile?.avatar_url || '',
+    teacherSignatureUrl: profile?.teacher_signature_url || '',
     admissionNumber: profile?.admission_number || '',
     className: profile?.class_name || '',
     linkedStudentAdmissionNumbers: profile?.linked_student_admission_numbers || (
@@ -177,17 +312,22 @@ export async function updateSchoolProfile(profile) {
     throw new Error('Only a school administrator can update the school profile.');
   }
 
+  const schoolUpdate = {
+    name: profile.schoolName.trim(),
+    school_code: profile.schoolCode.trim().toUpperCase(),
+    phone: profile.phone.trim(),
+    address: profile.address.trim(),
+    motto: profile.reportCardMotto?.trim() || profile.motto?.trim() || null,
+    logo_url: profile.logoDataUri || null,
+    updated_at: new Date().toISOString(),
+  };
+  if (!profile.adminSignatureUnavailable) {
+    schoolUpdate.admin_signature_url = profile.adminSignatureUrl || null;
+  }
+
   const { error } = await supabase
     .from('schools')
-    .update({
-      name: profile.schoolName.trim(),
-      school_code: profile.schoolCode.trim().toUpperCase(),
-      phone: profile.phone.trim(),
-      address: profile.address.trim(),
-      motto: profile.reportCardMotto?.trim() || profile.motto?.trim() || null,
-      logo_url: profile.logoDataUri || null,
-      updated_at: new Date().toISOString(),
-    })
+    .update(schoolUpdate)
     .eq('id', profileRow.school_id);
   if (error) throw error;
 }
@@ -202,7 +342,7 @@ export async function saveSchoolWorkspace(workspace) {
 export async function provisionSchoolMember(member) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
 
-  const { data, error } = await supabase.functions.invoke('provision-school-member', { body: member });
+  const { data, error } = await invokeProvisionSchoolMember(member);
   if (error) {
     const context = error.context;
     if (context instanceof Response) {
@@ -223,6 +363,41 @@ export async function provisionSchoolMember(member) {
   return data;
 }
 
+export async function uploadSchoolAdminSignature(schoolId, file) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+  const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const extension = extensions[file?.type];
+  if (!extension) throw new Error('Choose a JPEG, PNG, or WebP administrator signature.');
+  if (file.size > 5 * 1024 * 1024) throw new Error('Choose an administrator signature smaller than 5 MB.');
+
+  const path = `${schoolId}/admin-signatures/${crypto.randomUUID()}.${extension}`;
+  const { error } = await supabase.storage.from('teacher-avatars').upload(path, file, {
+    contentType: file.type,
+    upsert: false,
+  });
+  if (error) throw error;
+  return supabase.storage.from('teacher-avatars').getPublicUrl(path).data.publicUrl;
+}
+
+export async function generateStudentLoginCredentials(admissionNumber) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await invokeProvisionSchoolMember({ action: 'generate_student_credentials', admissionNumber });
+  if (error) {
+    const context = error.context;
+    if (context instanceof Response) {
+      const body = await context.clone().json().catch(() => null);
+      throw new Error(body?.error || body?.message || `Could not generate student login details (HTTP ${context.status}).`);
+    }
+    throw new Error(error.message || 'Could not generate student login details.');
+  }
+  if (data?.error) throw new Error(data.error);
+  if (!data?.admissionNumber || !data?.temporaryPassword) {
+    throw new Error('The student credential service did not return login details.');
+  }
+  return data;
+}
+
 export async function updateSchoolMember(member) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -234,9 +409,7 @@ export async function updateSchoolMember(member) {
     });
     return { updated: true, offline: true };
   }
-  const { data, error } = await supabase.functions.invoke('provision-school-member', {
-    body: { action: 'update_member', ...member },
-  });
+  const { data, error } = await invokeProvisionSchoolMember({ action: 'update_member', ...member });
   if (error) {
     const context = error.context;
     if (context instanceof Response) {
@@ -253,9 +426,7 @@ export async function updateSchoolMember(member) {
 export async function deleteSchoolMember(member) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
 
-  const { data, error } = await supabase.functions.invoke('provision-school-member', {
-    body: { action: 'delete_member', ...member },
-  });
+  const { data, error } = await invokeProvisionSchoolMember({ action: 'delete_member', ...member });
   if (error) {
     const context = error.context;
     if (context instanceof Response) {
@@ -268,6 +439,18 @@ export async function deleteSchoolMember(member) {
   if (!data?.deleted) throw new Error('The school member was not deleted.');
 }
 
+async function invokeProvisionSchoolMember(body) {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError) throw sessionError;
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) throw new Error('Your sign-in session has expired. Sign in again.');
+
+  return supabase.functions.invoke('provision-school-member', {
+    body,
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+}
+
 export async function updateTeacherProfile(profile) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
 
@@ -275,12 +458,31 @@ export async function updateTeacherProfile(profile) {
     full_name: profile.name,
     phone_number: profile.phone,
     avatar_url: profile.avatarUrl || null,
+    teacher_signature_url: profile.teacherSignatureUrl || null,
   });
   if (error) throw new Error(error.message || 'Could not update your teacher profile.');
 }
 
+export async function uploadTeacherSignature(schoolId, userId, file) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+  const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const extension = extensions[file?.type];
+  if (!extension) throw new Error('Choose a JPEG, PNG, or WebP teacher signature.');
+  if (file.size > 5 * 1024 * 1024) throw new Error('Choose a teacher signature smaller than 5 MB.');
+
+  const path = `${schoolId}/${userId}/signatures/${crypto.randomUUID()}.${extension}`;
+  const { error } = await supabase.storage.from('teacher-avatars').upload(path, file, {
+    contentType: file.type,
+    upsert: false,
+  });
+  if (error) throw error;
+  return supabase.storage.from('teacher-avatars').getPublicUrl(path).data.publicUrl;
+}
+
 export async function uploadTeacherProfilePhoto(schoolId, userId, file) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
   const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
   if (!extensions[file.type]) throw new Error('Choose a JPEG, PNG, or WebP profile picture.');
   if (file.size > 5 * 1024 * 1024) throw new Error('Choose a profile picture smaller than 5 MB.');
@@ -311,6 +513,7 @@ function withGalleryUrl(photo) {
 
 export async function listSchoolGalleryPhotos(schoolId) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
 
   const { data, error } = await supabase.from('school_gallery')
     .select('id, school_id, storage_path, category, caption, created_at')
@@ -327,6 +530,7 @@ export async function listSchoolGalleryPhotos(schoolId) {
 
 export async function uploadSchoolGalleryPhoto(schoolId, file, category, caption) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
   if (!SCHOOL_GALLERY_CATEGORIES.includes(category)) throw new Error('Choose a valid photo category.');
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
     throw new Error('Choose a JPEG, PNG, or WebP image.');
@@ -414,6 +618,7 @@ export async function getStudentReportClassAverage(studentId, term, session) {
 export async function saveStudentResults(results) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
   if (!results.length) throw new Error('Enter at least one student result.');
+  results.forEach((result) => assertSchoolUuid(result.school_id));
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     await queueSyncOperation({
       userId: results[0].created_by,
@@ -459,6 +664,27 @@ export async function listStudentDemoAccess(user) {
     throw new Error(error.message || 'Could not load student access status.');
   }
   return { grants: Array.isArray(data) ? data : [], localOnly: false };
+}
+
+export async function recordParentStudentIdCardView(studentAdmissionNumber) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const admissionNumber = String(studentAdmissionNumber || '').trim().toUpperCase();
+  if (!admissionNumber) throw new Error('A student admission number is required to record the parent ID-card view.');
+
+  const { data, error } = await supabase.rpc('record_parent_student_id_card_view', {
+    target_student_admission: admissionNumber,
+  });
+  if (error) throw new Error(error.message || 'Could not record the parent ID-card view.');
+  return data;
+}
+
+export async function getSchoolStudentIdCardViewStatus() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+
+  const { data, error } = await supabase.rpc('get_school_student_id_card_view_status');
+  if (error) throw new Error(error.message || 'Could not load student ID-card view status.');
+  if (!Array.isArray(data)) throw new Error('The student ID-card view status response was incomplete.');
+  return data;
 }
 
 export async function unlockStudentDemoAccess(user, feature, term, session, displayAmount, displayCurrency, targetStudentAdmission = '') {
@@ -565,6 +791,7 @@ export async function updateNotificationState(user, announcementId, action) {
     writeLocalNotificationState(user, announcementId, value);
     return true;
   }
+  assertSchoolUuid(user.schoolId);
 
   const { data: existingState, error: stateError } = await supabase.from('school_notification_states')
     .select('read_at, deleted_at')
