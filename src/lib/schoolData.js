@@ -348,6 +348,42 @@ export async function saveSchoolWorkspace(workspace) {
   if (error) throw error;
 }
 
+export async function uploadEventFlyer(schoolId, file) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+  const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const extension = extensions[file?.type];
+  if (!extension) throw new Error('Choose a JPEG, PNG, or WebP event flyer.');
+  if (file.size > 5 * 1024 * 1024) throw new Error('Choose an event flyer smaller than 5 MB.');
+
+  const path = `${schoolId}/event-fliers/${crypto.randomUUID()}.${extension}`;
+  const { error } = await supabase.storage.from('school-gallery').upload(path, file, {
+    contentType: file.type,
+    upsert: false,
+  });
+  if (error) throw error;
+  return supabase.storage.from('school-gallery').getPublicUrl(path).data.publicUrl;
+}
+
+export async function listSchoolNotifications() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase
+    .from('notifications')
+    .select('id,title,message,notification_type,reference_type,reference_id,is_read,read_at,created_at')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return data || [];
+}
+
+export async function markSchoolNotificationRead(notificationId) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { error } = await supabase
+    .from('notifications')
+    .update({ is_read: true, read_at: new Date().toISOString() })
+    .eq('id', notificationId);
+  if (error) throw error;
+}
+
 export async function invokeAiCompanion(body) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
 

@@ -153,6 +153,7 @@ button:disabled { opacity: .7; cursor: wait; }
 .event-row > span:last-child { display: flex; flex-direction: column; gap: 4px; }
 .event-row > span:last-child strong { font-size: 11px; }
 .event-row > span:last-child small { color: var(--muted); font-size: 10px; }
+.event-flyer-thumbnail { width: 72px; height: 48px; margin-top: 4px; border: 1px solid var(--line); border-radius: 4px; object-fit: cover; }
 .super-admin-note { display: flex; align-items: center; gap: 9px; margin: 5px 0 15px; padding: 12px 14px; border: 1px solid #DDE7F1; border-radius: 5px; color: #56708A; background: #F9FBFD; font-size: 11px; }
 .super-admin-note strong { color: var(--ink); }
 .platform-growth-panel { padding-bottom: 12px; }
@@ -240,6 +241,17 @@ tbody tr:hover td { background: #FAFCFE; }
 .feed-meta i { width: 3px; height: 3px; border-radius: 50%; background: #A7B5C4; }
 .feed-item h3 { margin: 7px 0 4px; color: var(--ink); font-size: 12px; }
 .feed-item p { max-width: 780px; margin: 0; color: #667C92; font-size: 10px; line-height: 1.7; white-space: pre-wrap; }
+.notification-event-flyer-link { display: block; width: 100%; margin-top: 12px; padding: 0; border: 0; background: transparent; text-align: left; cursor: zoom-in; }
+.notification-event-flyer { display: block; width: 100%; max-height: 72vh; border: 1px solid var(--line); border-radius: 5px; background: #F7F9FC; object-fit: contain; }
+.event-flyer-viewer-backdrop { z-index: 100; }
+.event-flyer-viewer { width: min(100%, 1200px); height: min(92vh, 1000px); display: flex; flex-direction: column; overflow: hidden; border-radius: 7px; background: #fff; box-shadow: 0 24px 80px rgba(5,23,45,.35); }
+.event-flyer-viewer-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #EDF1F5; }
+.event-flyer-viewer-header h2 { margin: 0; color: var(--ink); font-size: 14px; }
+.event-flyer-viewer > img { width: 100%; height: 100%; min-height: 0; object-fit: contain; background: #F7F9FC; }
+.notification-audience-picker { display: grid; gap: 10px; }
+.notification-audience-picker > p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
+.notification-audience-picker .class-checkbox-field { padding: 10px; border: 1px solid #DCE5EE; border-radius: 4px; }
+.notification-audience-picker .class-checkbox-field:last-child { max-height: 180px; overflow-y: auto; }
 .period-list { display: flex; flex-direction: column; }
 .period-row { min-height: 47px; display: flex; align-items: center; gap: 10px; border-top: 1px solid #EDF1F5; }
 .period-time { width: 52px; display: flex; flex-direction: column; gap: 2px; color: #42637F; font-size: 10px; font-weight: 700; }
@@ -354,6 +366,7 @@ tbody tr:hover td { background: #FAFCFE; }
 .class-checkbox-field legend { margin-bottom: 7px; color: #415B76; font-size: 10px; font-weight: 700; }
 .modal-fields .class-checkbox-field label { flex-direction: row; align-items: center; gap: 9px; font-weight: 500; }
 .modal-form .class-checkbox-field input[type='checkbox'] { width: 17px; min-height: 17px; flex: 0 0 auto; margin: 0; accent-color: var(--navy); }
+.modal-fields .notification-audience-picker input[type='checkbox'] { width: 17px; min-height: 17px; flex: 0 0 auto; margin: 0; accent-color: var(--navy); }
 .class-checkbox-field small { color: var(--muted); font-size: 10px; }
 .student-assignment-picker { min-width: 0; }
 .student-assignment-search { width: 100%; }

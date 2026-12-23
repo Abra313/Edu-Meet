@@ -28,7 +28,7 @@ const questions = [
   ['Can multiple schools register?', 'Yes. Each registered school has its own workspace, school code, and public school page.'],
   ['Can teachers and parents have separate accounts?', 'Yes. The current preview supports role-based accounts for teachers and parents, with access to the information relevant to each role.'],
   ['Can I access Edu-Meet on my phone?', 'The project includes a mobile app built with React Native and Expo. Availability depends on the current release and supported features.'],
-  ['How do I register my school?', 'Choose “Register Your School”, enter your school name and a unique school code, then complete the owner account setup.'],
+  ['How do I register my school?', 'Choose "Register Your School", enter your school name and a unique school code, then complete the owner account setup.'],
 ];
 
 export default function LandingPage({ onLogin, onRegister, publicSchool, publicSchoolError, publicGalleryError, publicSchoolLoading, onRetrySchoolLoad }) {
