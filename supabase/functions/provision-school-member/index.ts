@@ -479,33 +479,35 @@ Deno.serve(async (request) => {
   let avatarUrl = '';
   if (role === 'student') {
     const avatarDataUri = String(body.avatarDataUri || '');
-    if (!avatarDataUri) {
+    if (!avatarDataUri && body.allowMissingStudentPhoto !== true) {
       await adminClient.auth.admin.deleteUser(createdAuth.user.id);
       return response({ error: 'Upload a profile photo for the student.' }, 400);
     }
-    const match = avatarDataUri.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/);
-    if (!match) {
-      await adminClient.auth.admin.deleteUser(createdAuth.user.id);
-      return response({ error: 'Choose a valid JPEG, PNG, or WebP profile photo.' }, 400);
+    if (avatarDataUri) {
+      const match = avatarDataUri.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/);
+      if (!match) {
+        await adminClient.auth.admin.deleteUser(createdAuth.user.id);
+        return response({ error: 'Choose a valid JPEG, PNG, or WebP profile photo.' }, 400);
+      }
+      const mimeType = match[1];
+      const bytes = Uint8Array.from(atob(match[2]), (character) => character.charCodeAt(0));
+      if (bytes.length > 5 * 1024 * 1024) {
+        await adminClient.auth.admin.deleteUser(createdAuth.user.id);
+        return response({ error: 'Choose a student profile photo smaller than 5 MB.' }, 400);
+      }
+      const extension = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+      const storagePath = `${adminProfile.school_id}/${createdAuth.user.id}/${crypto.randomUUID()}.${extension}`;
+      const { error: uploadError } = await adminClient.storage.from('teacher-avatars').upload(storagePath, bytes, {
+        contentType: mimeType,
+        upsert: false,
+      });
+      if (uploadError) {
+        await adminClient.auth.admin.deleteUser(createdAuth.user.id);
+        return response({ error: 'Could not upload the student profile photo. ' + uploadError.message }, 400);
+      }
+      const { data: publicUrl } = adminClient.storage.from('teacher-avatars').getPublicUrl(storagePath);
+      avatarUrl = publicUrl.publicUrl;
     }
-    const mimeType = match[1];
-    const bytes = Uint8Array.from(atob(match[2]), (character) => character.charCodeAt(0));
-    if (bytes.length > 5 * 1024 * 1024) {
-      await adminClient.auth.admin.deleteUser(createdAuth.user.id);
-      return response({ error: 'Choose a student profile photo smaller than 5 MB.' }, 400);
-    }
-    const extension = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
-    const storagePath = `${adminProfile.school_id}/${createdAuth.user.id}/${crypto.randomUUID()}.${extension}`;
-    const { error: uploadError } = await adminClient.storage.from('teacher-avatars').upload(storagePath, bytes, {
-      contentType: mimeType,
-      upsert: false,
-    });
-    if (uploadError) {
-      await adminClient.auth.admin.deleteUser(createdAuth.user.id);
-      return response({ error: 'Could not upload the student profile photo. ' + uploadError.message }, 400);
-    }
-    const { data: publicUrl } = adminClient.storage.from('teacher-avatars').getPublicUrl(storagePath);
-    avatarUrl = publicUrl.publicUrl;
   }
 
   const profile = {
@@ -515,7 +517,7 @@ Deno.serve(async (request) => {
     full_name: name,
     email: authEmail,
     phone: String(body.phone || ''),
-    avatar_url: role === 'student' ? avatarUrl : null,
+    avatar_url: role === 'student' ? avatarUrl || null : null,
     staff_id: staffId,
     admission_number: role === 'student' ? admissionNumber : null,
     gender: role === 'student' ? gender : null,

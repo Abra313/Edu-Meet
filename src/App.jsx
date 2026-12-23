@@ -9,6 +9,7 @@ import { supabase, supabaseConfigured } from './lib/supabase.js';
 import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, generateStudentLoginCredentials, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listStudentDemoAccess, unlockStudentDemoAccess, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, deleteInactivePlatformSchool, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
 import { clearPendingWorkspaceSync, deletePendingSyncOperation, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
 import { getBrowserInstallPrompt } from './lib/pwa.js';
+import { readFileAsDataUrl, removeSignatureBackground } from './lib/signatureImage.js';
 
 const KEYS = {
   session: '@edu-meet/session',
@@ -45,6 +46,7 @@ const NAVIGATION = [
   { id: 'classes', label: 'Classes', icon: BookOpen },
   { id: 'attendance', label: 'Attendance', icon: ClipboardCheck },
   { id: 'schedule', label: 'Timetable', icon: CalendarDays },
+  { id: 'scheme', label: 'Scheme of work', icon: BookOpen },
   { id: 'results', label: 'Results', icon: ClipboardCheck },
   { id: 'cbt', label: 'CBT exams', icon: ClipboardCheck },
   { id: 'updates', label: 'Notifications', icon: Bell },
@@ -79,6 +81,49 @@ async function verifyPassword(password, saved) {
   return candidate.hash === saved.hash;
 }
 const classLabel = (record) => [record.name, record.track, record.arm].filter(Boolean).join(' ');
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let insideQuotes = false;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (insideQuotes) {
+      if (character === '"' && text[index + 1] === '"') {
+        field += '"';
+        index += 1;
+      } else if (character === '"') {
+        insideQuotes = false;
+      } else {
+        field += character;
+      }
+    } else if (character === '"' && !field.trim()) {
+      field = '';
+      insideQuotes = true;
+    } else if (character === '"') {
+      throw new Error('The CSV contains an unexpected quote. Check that values containing commas are wrapped in quotes.');
+    } else if (character === ',') {
+      row.push(field);
+      field = '';
+    } else if (character === '\r' || character === '\n') {
+      row.push(field);
+      if (row.some((value) => value.trim())) rows.push(row);
+      row = [];
+      field = '';
+      if (character === '\r' && text[index + 1] === '\n') index += 1;
+    } else {
+      field += character;
+    }
+  }
+
+  if (insideQuotes) throw new Error('The CSV ends inside a quoted value.');
+  if (field || row.length) {
+    row.push(field);
+    if (row.some((value) => value.trim())) rows.push(row);
+  }
+  return rows;
+}
 const schoolDisplayName = (workspace, user = null) => {
   const candidates = [
     workspace?.profile?.schoolName,
@@ -117,7 +162,7 @@ async function downloadAsJpeg(element, fileName) {
   const table = element.querySelector(isBroadsheet ? '.broadsheet-table' : '.report-card-table');
   const tableScroll = element.querySelector(isBroadsheet ? '.broadsheet-table-scroll' : '.table-scroll');
   const width = isBroadsheet
-    ? Math.max(element.clientWidth, 680 + Math.max(0, (table?.rows[0]?.cells.length || 8) - 8) * 110)
+    ? Math.max(element.clientWidth, table?.scrollWidth || 0, 680)
     : Math.max(element.clientWidth, 900);
   const previousStyles = [element, tableScroll, table].filter(Boolean).map((node) => [node, node.getAttribute('style')]);
 
@@ -403,6 +448,10 @@ function App() {
           if (fallback) {
             setWorkspace(readWorkspace({}));
             setUser({ uid: 'local-demo', name: 'Offline user', email: 'offline@edu-meet.local', schoolId: 'local', schoolName: 'Your school', role: 'admin' });
+          } else {
+            setAuthMode('signIn');
+            setLoginType('staff');
+            setShowAuth(true);
           }
           setAuthError(`Could not restore your saved session. ${error instanceof Error ? error.message : 'Please sign in again.'}`);
         }
@@ -677,11 +726,11 @@ function App() {
     ];
     if (user.role === 'teacher') {
       const teacherType = user.teacherProfile?.teacherType;
-      return NAVIGATION.filter((item) => ['home', 'calendar', 'people', 'attendance', 'schedule', 'results', 'cbt', 'updates', 'settings'].includes(item.id)
+      return NAVIGATION.filter((item) => ['home', 'calendar', 'people', 'attendance', 'schedule', 'scheme', 'results', 'cbt', 'updates', 'settings'].includes(item.id)
         && (item.id !== 'results' || teacherType === 'class'));
     }
-    if (user.role === 'student') return NAVIGATION.filter((item) => ['home', 'calendar', 'schedule', 'results', 'attendance', 'cbt', 'updates', 'settings'].includes(item.id));
-    return NAVIGATION.filter((item) => ['home', 'calendar', 'results', 'updates', 'attendance', 'settings'].includes(item.id));
+    if (user.role === 'student') return NAVIGATION.filter((item) => ['home', 'calendar', 'schedule', 'scheme', 'results', 'attendance', 'cbt', 'updates', 'settings'].includes(item.id));
+    return NAVIGATION.filter((item) => ['home', 'calendar', 'scheme', 'results', 'updates', 'attendance', 'settings'].includes(item.id));
   }, [user]);
 
   const navigate = (page) => {
@@ -960,6 +1009,88 @@ function App() {
       : `${kind === 'period' ? 'Timetable period' : kind[0].toUpperCase() + kind.slice(1)} saved.`);
   };
 
+  const bulkAddStudents = async (rows, onProgress) => {
+    if (!['admin', 'teacher'].includes(user.role)) {
+      throw new Error('Only school administrators and class teachers can add students in bulk.');
+    }
+    const teacherProfile = user.role === 'teacher'
+      ? workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email)
+      : null;
+    if (user.role === 'teacher' && teacherProfile?.teacherType !== 'class') {
+      throw new Error('Only class teachers can add students.');
+    }
+
+    const added = [];
+    const failed = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      const { rowNumber, ...values } = rows[index];
+      try {
+        const schoolClass = workspace.classes.find((item) =>
+          classLabel(item).trim().toLowerCase() === String(values.className || '').trim().toLowerCase());
+        if (!schoolClass) throw new Error('The selected class is no longer available.');
+        if (teacherProfile && !(teacherProfile.classIds || []).includes(schoolClass.id)) {
+          throw new Error('You can only add students to your assigned classes.');
+        }
+        const student = {
+          id: createId(),
+          name: values.name,
+          admissionNumber: '',
+          gender: values.gender,
+          dateOfBirth: values.dateOfBirth,
+          stateOfOrigin: values.stateOfOrigin,
+          className: classLabel(schoolClass),
+          subjects: values.subjects,
+          parentName: values.parentName,
+          parentPhone: values.parentPhone,
+          status: 'Active',
+        };
+        const provisioned = await provisionSchoolMember({
+          role: 'student',
+          name: student.name,
+          className: student.className,
+          gender: student.gender,
+          dateOfBirth: student.dateOfBirth,
+          stateOfOrigin: student.stateOfOrigin,
+          parentName: student.parentName,
+          parentPhone: student.parentPhone,
+          subjects: student.subjects,
+          password: values.password,
+          avatarDataUri: '',
+          allowMissingStudentPhoto: true,
+          workspaceRecord: student,
+        });
+        student.admissionNumber = String(provisioned.admissionNumber || '').trim().toUpperCase();
+        if (!student.admissionNumber) {
+          throw new Error('The account was created, but no admission number was returned. Contact your administrator before retrying.');
+        }
+        student.authUid = provisioned.authUserId;
+        student.avatarUrl = provisioned.avatarUrl || '';
+        student.email = '';
+        added.push(student);
+      } catch (error) {
+        failed.push({
+          rowNumber,
+          name: values.name || 'Unnamed student',
+          message: error instanceof Error ? error.message : 'Could not create this student.',
+        });
+      } finally {
+        onProgress?.(index + 1);
+      }
+    }
+
+    let cacheSaved = true;
+    if (added.length) {
+      const updated = { ...workspace, students: [...workspace.students, ...added] };
+      setWorkspace(updated);
+      cacheSaved = Boolean(await persistLocalWorkspace(user, updated));
+    }
+    return {
+      created: added.map(({ name, admissionNumber, id }) => ({ name, admissionNumber, id })),
+      failed,
+      cacheSaved,
+    };
+  };
+
   const markAttendance = async (student, status, date = todayKey()) => {
     const teacher = user.role === 'teacher' && workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
     const studentClass = workspace.classes.find((item) => classLabel(item).trim().toLowerCase() === String(student.className || '').trim().toLowerCase());
@@ -1083,6 +1214,10 @@ function App() {
     setNotice('Your password was changed.');
   };
 
+  if (authLoading) {
+    return <main className="auth-loading-screen" role="status" aria-live="polite"><span className="spinner" />Restoring your school dashboard…</main>;
+  }
+
   if (!user || passwordRecovery) {
     if (!showAuth) {
       return <LandingPage publicSchool={publicSchool} publicSchoolError={publicSchoolError} publicGalleryError={publicGalleryError} publicSchoolLoading={publicSchoolLoading} onRetrySchoolLoad={() => setPublicSchoolReload((current) => current + 1)}
@@ -1149,7 +1284,7 @@ function App() {
             ? <SuperAdminDashboard onNavigate={navigate} />
             : <HomePage user={user} workspace={workspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} onStudentIdCard={openStudentIdCard} onParentIdCard={openParentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={studentDemoGrants} demoAccessLocalOnly={studentDemoLocalOnly} demoAccessBusy={studentDemoBusy === 'id_card'} />)}
           {activePage === 'calendar' && <CalendarPage user={user} events={workspace.events} onAdd={() => setModal('event')} />}
-          {activePage === 'people' && <PeoplePage workspace={workspace} query={query} setQuery={setQuery} user={user} onAdd={(kind) => setModal(kind)} onViewStudentIdCard={openAdminStudentIdCard} onUpdate={async (member) => {
+          {activePage === 'people' && <PeoplePage workspace={workspace} query={query} setQuery={setQuery} user={user} onAdd={(kind) => setModal(kind)} onBulkAdd={bulkAddStudents} onViewStudentIdCard={openAdminStudentIdCard} onUpdate={async (member) => {
             await updateSchoolMember(member);
             setWorkspace((current) => ({
               ...current,
@@ -1175,6 +1310,7 @@ function App() {
           {activePage === 'classes' && <ClassesPage workspace={workspace} onAdd={() => setModal('class')} />}
           {activePage === 'attendance' && <AttendancePage workspace={workspace} user={user} onMark={markAttendance} onMarkStaff={markStaffAttendance} />}
           {activePage === 'schedule' && <SchedulePage workspace={workspace} onAdd={(kind, day) => { if (kind === 'period') setTimetableModalDay(day || 'Monday'); setModal(kind); }} user={user} />}
+          {activePage === 'scheme' && <SchemeOfWorkPage />}
           {activePage === 'cbt' && <CbtPage workspace={workspace} user={user} onAdd={() => setModal('cbtExam')} onSubmit={async (exam, answers) => {
             const result = await submitCbtAttempt(exam.id, answers);
             setWorkspace((current) => ({ ...current, cbtAttempts: [...current.cbtAttempts, { exam_id: exam.id, student_name: user.name, score: result.score, total_questions: result.totalQuestions, submitted_at: result.submittedAt }] }));
@@ -1604,11 +1740,12 @@ function MemberProfileDialog({ profile, role, workspace, user, onClose, onSave }
   </div>{error && <div className="form-alert" role="alert">{error}</div>}<div className="modal-actions"><button type="button" className="button-secondary" onClick={onClose}>Cancel</button><button className="button-primary" disabled={saving}>{saving ? 'Saving…' : 'Save profile'}</button></div></form></section></div>;
 }
 
-function PeoplePage({ workspace, query, setQuery, user, onAdd, onViewStudentIdCard, onUpdate, onDelete }) {
+function PeoplePage({ workspace, query, setQuery, user, onAdd, onBulkAdd, onViewStudentIdCard, onUpdate, onDelete }) {
   const [tab, setTab] = useState('students');
   const [profileMember, setProfileMember] = useState(null);
+  const [bulkStudentImportOpen, setBulkStudentImportOpen] = useState(false);
   const [idCardViews, setIdCardViews] = useState([]);
-  const [idCardViewsError, setIdCardViewsError] = useState('');
+  const [idCardViewsUnavailable, setIdCardViewsUnavailable] = useState(false);
   const [idCardViewsLoading, setIdCardViewsLoading] = useState(false);
   const [idCardViewsReload, setIdCardViewsReload] = useState(0);
   const search = query.trim().toLowerCase();
@@ -1633,16 +1770,26 @@ function PeoplePage({ workspace, query, setQuery, user, onAdd, onViewStudentIdCa
     if (user.role !== 'admin') return undefined;
     let active = true;
     setIdCardViewsLoading(true);
-    setIdCardViewsError('');
+    setIdCardViewsUnavailable(false);
     getSchoolStudentIdCardViewStatus()
       .then((views) => { if (active) setIdCardViews(views); })
-      .catch((error) => { if (active) setIdCardViewsError(error instanceof Error ? error.message : 'Could not load ID-card view status.'); })
+      .catch(() => { if (active) setIdCardViewsUnavailable(true); })
       .finally(() => { if (active) setIdCardViewsLoading(false); });
     return () => { active = false; };
   }, [user.role, user.uid, workspace.students.length, idCardViewsReload]);
   const idCardViewsByStudent = new Map(idCardViews.map((view) => [String(view.studentId), view]));
   return <>
-    <PageHeading eyebrow="SCHOOL DIRECTORY" title="People" description="Manage students, teachers, and parents in your school." actions={(canEdit || (tab === 'students' && canAddStudent)) && <PrimaryButton onClick={() => onAdd(addLabel)}>Add {addLabel}</PrimaryButton>} />
+    <PageHeading
+      eyebrow="SCHOOL DIRECTORY"
+      title="People"
+      description="Manage students, teachers, and parents in your school."
+      actions={(canEdit || (tab === 'students' && canAddStudent)) && (tab === 'students' && canAddStudent
+        ? <div className="people-add-actions">
+            {['admin', 'teacher'].includes(user.role) && <button className="button-secondary" type="button" onClick={() => setBulkStudentImportOpen(true)}>Import students (CSV)</button>}
+            <PrimaryButton onClick={() => onAdd('student')}>Add student</PrimaryButton>
+          </div>
+        : <PrimaryButton onClick={() => onAdd(addLabel)}>Add {addLabel}</PrimaryButton>)}
+    />
     {user.classParentsUnavailable && <div className="notice-banner"><CircleHelp size={16} />The parent directory is unavailable because its database function is missing. Apply the latest database migrations and reload this page.</div>}
     <div className="toolbar">
       <div className="segmented-tabs">{tabs.map(([key, label]) => <button key={key} className={tab === key ? 'selected' : ''} onClick={() => setTab(key)}>{label}</button>)}</div>
@@ -1654,7 +1801,6 @@ function PeoplePage({ workspace, query, setQuery, user, onAdd, onViewStudentIdCa
       onClick={() => setIdCardViewsReload((current) => current + 1)}
       className="table-panel"
     >
-      {canEdit && tab === 'students' && idCardViewsError && <div className="notice-banner" role="alert">Could not verify whether a parent has viewed the ID card. {idCardViewsError}</div>}
       {tab === 'students'
         ? students.length
           ? <PeopleTable headings={['Student', 'Gender', 'Class', 'Subjects', 'Parent / guardian', 'Status', ...(canEdit ? ['ID card'] : []), ...(canManageProfiles ? ['Actions'] : [])]} rows={students.map((item) => {
@@ -1667,8 +1813,8 @@ function PeoplePage({ workspace, query, setQuery, user, onAdd, onViewStudentIdCa
             item.subjects?.length ? item.subjects.join(', ') : '—',
             item.parentName || '—',
             <span className="status-tag status-active">{item.status || 'Active'}</span>,
-            ...(canEdit ? [idCardViewsError
-              ? <span className="status-tag status-pending">Status unavailable</span>
+            ...(canEdit ? [idCardViewsUnavailable
+              ? <span className="status-tag status-pending" title="Refresh ID-card status to try again.">Status unavailable</span>
               : cardView?.viewedAt
                 ? <button className="text-link" type="button" onClick={() => onViewStudentIdCard(item, true)}>View ID card</button>
                 : <span className="status-tag status-pending">{idCardViewsLoading ? 'Checking…' : 'Waiting for parent'}</span>] : []),
@@ -1706,8 +1852,180 @@ function PeoplePage({ workspace, query, setQuery, user, onAdd, onViewStudentIdCa
         setProfileMember(null);
       }}
     />}
+    {bulkStudentImportOpen && <BulkStudentImportDialog
+      workspace={workspace}
+      user={user}
+      onClose={() => setBulkStudentImportOpen(false)}
+      onImport={onBulkAdd}
+    />}
   </>;
 }
+
+const STUDENT_CSV_FIELDS = ['name', 'gender', 'dateofbirth', 'stateoforigin', 'classname', 'subjects', 'parentname', 'parentphone', 'password'];
+function BulkStudentImportDialog({ workspace, user, onClose, onImport }) {
+  const [fileName, setFileName] = useState('');
+  const [csvRows, setCsvRows] = useState([]);
+  const [fileError, setFileError] = useState('');
+  const [importResult, setImportResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const validRows = csvRows.filter((row) => row.errors.length === 0);
+  const invalidRows = csvRows.filter((row) => row.errors.length > 0);
+
+  const downloadTemplate = () => {
+    const template = '\uFEFFname,gender,dateOfBirth,stateOfOrigin,className,subjects,parentName,parentPhone,password\r\n'
+      + 'Example Student 1 (replace or delete),Male,YYYY-MM-DD,Example State,EXISTING CLASS NAME,Mathematics|English,Example Parent,08000000000,\r\n'
+      + 'Example Student 2 (replace or delete),Female,YYYY-MM-DD,Example State,EXISTING CLASS NAME,Mathematics|English,Example Parent,08000000000,\r\n';
+    const url = URL.createObjectURL(new Blob([template], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'edu-meet-student-import-template.csv';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const readCsv = async (event) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    setFileName(file.name);
+    setCsvRows([]);
+    setFileError('');
+    setImportResult(null);
+    try {
+      const records = parseCsvRows(await file.text());
+      if (!records.length) throw new Error('The selected CSV file is empty.');
+      const headerIndexes = new Map();
+      records[0].forEach((value, index) => {
+        const key = value.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (headerIndexes.has(key)) throw new Error(`The CSV contains a duplicate "${value}" column.`);
+        headerIndexes.set(key, index);
+      });
+      const missingFields = STUDENT_CSV_FIELDS.filter((field) => !headerIndexes.has(field));
+      if (missingFields.length) {
+        const displayFields = { dateofbirth: 'dateOfBirth', stateoforigin: 'stateOfOrigin', classname: 'className', parentname: 'parentName', parentphone: 'parentPhone' };
+        throw new Error(`Missing CSV columns: ${missingFields.map((field) => displayFields[field] || field).join(', ')}. Download the template for the required headers.`);
+      }
+
+      const teacherProfile = user.role === 'teacher'
+        ? workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email)
+        : null;
+      const parsedRows = records.slice(1).map((record, index) => {
+        const errors = [];
+        const valueAt = (field) => String(record[headerIndexes.get(field)] ?? '').trim();
+        const name = valueAt('name');
+        const genderValue = valueAt('gender').toLowerCase();
+        const gender = ['male', 'm'].includes(genderValue) ? 'Male' : ['female', 'f'].includes(genderValue) ? 'Female' : '';
+        const dateOfBirth = valueAt('dateofbirth');
+        const stateOfOrigin = valueAt('stateoforigin');
+        const requestedClass = valueAt('classname');
+        const subjects = [...new Set(valueAt('subjects').split('|').map((subject) => subject.trim()).filter(Boolean))];
+        const parentName = valueAt('parentname');
+        const parentPhone = valueAt('parentphone');
+        const password = String(record[headerIndexes.get('password')] ?? '');
+        const schoolClass = workspace.classes.find((item) =>
+          classLabel(item).trim().toLowerCase() === requestedClass.toLowerCase());
+
+        if (record.slice(records[0].length).some((value) => value.trim())) errors.push('has extra values after the last CSV column');
+        if (!name) errors.push('student name is required');
+        if (!gender) errors.push('gender must be Male or Female');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)
+          || Number.isNaN(new Date(`${dateOfBirth}T00:00:00.000Z`).getTime())
+          || new Date(`${dateOfBirth}T00:00:00.000Z`).toISOString().slice(0, 10) !== dateOfBirth) {
+          errors.push('date of birth must use YYYY-MM-DD');
+        }
+        if (!stateOfOrigin) errors.push('state of origin is required');
+        if (!requestedClass) errors.push('class is required');
+        else if (!schoolClass) errors.push(`class "${requestedClass}" does not match a school class`);
+        else if (teacherProfile && !(teacherProfile.classIds || []).includes(schoolClass.id)) errors.push('class is not assigned to this teacher');
+        if (!subjects.length) errors.push('at least one subject is required (separate subjects with |)');
+        if (!parentName) errors.push('parent or guardian name is required');
+        if (!parentPhone) errors.push('parent phone number is required');
+        if (password.length < 8) errors.push('password must contain at least 8 characters');
+
+        return {
+          rowNumber: index + 2,
+          name: name || 'Unnamed student',
+          errors,
+          values: {
+            name,
+            gender,
+            dateOfBirth,
+            stateOfOrigin,
+            className: schoolClass ? classLabel(schoolClass) : requestedClass,
+            subjects,
+            parentName,
+            parentPhone,
+            password,
+          },
+        };
+      });
+      if (!parsedRows.length) throw new Error('The CSV contains headers but no student rows.');
+      setCsvRows(parsedRows);
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Could not read the selected CSV file.');
+    }
+  };
+
+  const importStudents = async () => {
+    setBusy(true);
+    setProgress(0);
+    setFileError('');
+    try {
+      const result = await onImport(validRows.map((row) => ({ ...row.values, rowNumber: row.rowNumber })), setProgress);
+      setImportResult(result);
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Could not import the students.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (!busy && event.target === event.currentTarget) onClose(); }}>
+    <section className="modal-card bulk-student-modal" role="dialog" aria-modal="true" aria-labelledby="bulk-student-title">
+      <header className="modal-header">
+        <div><span className="eyebrow">SCHOOL DIRECTORY</span><h2 id="bulk-student-title">Import students in bulk</h2></div>
+        <button className="icon-button" type="button" onClick={onClose} disabled={busy} aria-label="Close dialog"><X size={19} /></button>
+      </header>
+      <div className="bulk-student-content">
+        <p>Upload a CSV with each student's required details: name, gender, date of birth (YYYY-MM-DD), state of origin, class, subjects, parent name and phone, and an 8+ character password. The template includes two example rows; replace them with real student details or delete them before importing. Example rows are intentionally invalid until completed. Use the exact class name shown in the school register; separate multiple subjects with a vertical bar (|). Student photos can be added later. The file contains private student information and passwords, so store it securely.</p>
+        <div className="bulk-student-controls">
+          <button className="button-secondary" type="button" onClick={downloadTemplate}>Download CSV template</button>
+          <label className="bulk-csv-file">Choose CSV file<input type="file" accept=".csv,text/csv" disabled={busy} onChange={readCsv} /></label>
+          {fileName && <small>{fileName}</small>}
+        </div>
+        {fileError && <div className="form-alert" role="alert">{fileError}</div>}
+        {csvRows.length > 0 && <>
+          <p className="bulk-preview-count">{validRows.length} valid row{validRows.length === 1 ? '' : 's'} ready to add; {invalidRows.length} invalid row{invalidRows.length === 1 ? '' : 's'} will be skipped.</p>
+          <div className="bulk-preview-scroll">
+            <table className="bulk-preview-table">
+              <thead><tr><th>Row</th><th>Student</th><th>Class</th><th>Subjects</th><th>Validation</th></tr></thead>
+              <tbody>{csvRows.slice(0, 12).map((row) => <tr key={row.rowNumber} className={row.errors.length ? 'bulk-row-invalid' : ''}>
+                <td>{row.rowNumber}</td><td>{row.name}</td><td>{row.values.className}</td><td>{row.values.subjects.join(', ')}</td>
+                <td>{row.errors.length ? row.errors.join('; ') : 'Ready'}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          {csvRows.length > 12 && <small className="bulk-preview-note">Showing the first 12 rows; all {csvRows.length} rows are checked and valid rows will be imported.</small>}
+        </>}
+        {busy && <p className="bulk-progress" role="status">Adding student {progress} of {validRows.length}…</p>}
+        {importResult && <section className="bulk-import-result" role="status">
+          <strong>{importResult.created.length} student{importResult.created.length === 1 ? '' : 's'} added successfully.</strong>
+          {importResult.created.length > 0 && <div className="bulk-result-list">{importResult.created.map((student) => <span key={student.id}>{student.name} · {student.admissionNumber}</span>)}</div>}
+          {importResult.failed.length > 0 && <ul>{importResult.failed.map((failure) => <li key={`${failure.rowNumber}-${failure.name}`}>Row {failure.rowNumber}, {failure.name}: {failure.message}</li>)}</ul>}
+          {!importResult.cacheSaved && <p className="form-alert" role="alert">The students were created on the server, but this device could not update its offline copy.</p>}
+        </section>}
+      </div>
+      <div className="modal-actions bulk-student-actions">
+        <button className="button-secondary" type="button" onClick={onClose} disabled={busy}>Close</button>
+        <button className="button-primary" type="button" onClick={importStudents} disabled={busy || !validRows.length || Boolean(importResult)}>
+          {busy ? `Adding ${progress}/${validRows.length}…` : importResult ? 'Import complete' : `Add ${validRows.length} valid student${validRows.length === 1 ? '' : 's'}`}
+        </button>
+      </div>
+    </section>
+  </div>;
+}
+
 function PeopleTable({ headings, rows }) { return <div className="table-scroll"><table><thead><tr>{headings.map((item) => <th key={item}>{item}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table></div>; }
 function ClassesPage({ workspace, onAdd }) {
   return <><PageHeading eyebrow="ACADEMICS" title="Classes" description="Organize class groups and keep student assignments up to date." actions={<PrimaryButton onClick={onAdd}>Add a class</PrimaryButton>} /><div className="metric-grid compact-metrics"><MetricCard label="Classes" value={workspace.classes.length} note="Across all school sections" icon={BookOpen} tone="blue" /><MetricCard label="Assigned students" value={workspace.students.filter((item) => item.className).length} note="Students with a class" icon={GraduationCap} tone="green" /><MetricCard label="Teachers" value={workspace.staff.filter((item) => item.role === 'teacher').length} note="School teaching staff" icon={Users} tone="amber" /></div><Panel title="Class register" className="table-panel">{workspace.classes.length ? <PeopleTable headings={['Class', 'School section', 'Students', 'Capacity', 'Status']} rows={workspace.classes.map((schoolClass) => [<span className="person-cell"><i className="table-avatar avatar-blue"><BookOpen size={15} /></i><strong>{classLabel(schoolClass)}</strong></span>, schoolClass.stage || '”', workspace.students.filter((student) => student.className?.toLowerCase() === classLabel(schoolClass).toLowerCase()).length, schoolClass.capacity || '”', <span className="status-tag status-active">{schoolClass.status || 'Active'}</span>])} /> : <EmptyState title="No classes set up" text="Create class groups before registering students and planning timetables." action="Add a class" onClick={onAdd} />}</Panel></>;
@@ -1762,6 +2080,24 @@ function AttendancePage({ workspace, user, onMark, onMarkStaff }) {
       })}</tbody></table></div> : <EmptyState title={user.role === 'admin' && searchTerm ? 'No matching students' : 'Your register is ready'} text={user.role === 'admin' && searchTerm ? 'Try another student name or class.' : 'Add students to this school workspace to start recording daily attendance.'} />}
     </Panel>}
     <div className="attendance-legend"><span><i className="legend-dot dot-green" /> Present</span><span><i className="legend-dot dot-red" /> Absent</span><span><i className="legend-dot dot-amber" /> Late</span><span><i className="legend-dot dot-blue" /> Excused</span></div>
+  </>;
+}
+const SCHEME_OF_WORK_PDF = `${import.meta.env.BASE_URL}Complete-Scheme-of-Work-JSS-n-SSS-New.pdf`;
+function SchemeOfWorkPage() {
+  return <>
+    <PageHeading
+      eyebrow="CURRICULUM DOCUMENT"
+      title="Scheme of work"
+      description="The complete JSS1–JSS3 and SS1–SS3 scheme of work is available to every registered school."
+    />
+    <Panel title="Scheme of work document" className="table-panel scheme-pdf-panel">
+      <div className="scheme-document-meta">
+        <span><strong>Complete Scheme of Work — JSS and SSS</strong><small>Shared curriculum PDF · JSS1–JSS3 and SS1–SS3</small></span>
+        <a className="button-secondary" href={SCHEME_OF_WORK_PDF} target="_blank" rel="noreferrer">Open PDF</a>
+        <a className="button-primary" href={SCHEME_OF_WORK_PDF} download="Complete-Scheme-of-Work-JSS-n-SSS-New.pdf">Download</a>
+      </div>
+      <iframe className="scheme-pdf-viewer" src={`${SCHEME_OF_WORK_PDF}#toolbar=1&navpanes=1`} title="Scheme of work PDF" />
+    </Panel>
   </>;
 }
 function SchedulePage({ workspace, onAdd, user }) {
@@ -2151,11 +2487,13 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
           <span>{reportMotto}</span>
           <div className="report-card-signatures">
             <div>
-              {classTeacher?.teacherSignatureUrl ? <img src={classTeacher.teacherSignatureUrl} alt="Class teacher signature" /> : <strong>{classTeacherName}</strong>}
+              {classTeacher?.teacherSignatureUrl && <img src={classTeacher.teacherSignatureUrl} alt="Class teacher signature" />}
+              <strong>{classTeacherName}</strong>
               <small>Class teacher signature</small>
             </div>
             <div>
-              {workspace.profile.adminSignatureUrl ? <img src={workspace.profile.adminSignatureUrl} alt="Administrator signature" /> : <strong>School Administrator</strong>}
+              {workspace.profile.adminSignatureUrl && <img src={workspace.profile.adminSignatureUrl} alt="Administrator signature" />}
+              <strong>School Administrator</strong>
               <small>Administrator signature</small>
             </div>
           </div>
@@ -2196,6 +2534,15 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
       .map((item) => item.subject),
     ...publishedBroadsheet.map((item) => item.subject),
   ].map((item) => String(item || '').trim()).filter(Boolean))].sort();
+  const broadsheetColumnWidths = { serial: 56, student: 190, gender: 82, subject: 94, total: 94, average: 92, grade: 70, position: 80 };
+  const broadsheetTableMinWidth = broadsheetColumnWidths.serial
+    + broadsheetColumnWidths.student
+    + broadsheetColumnWidths.gender
+    + broadsheetSubjects.length * broadsheetColumnWidths.subject
+    + broadsheetColumnWidths.total
+    + broadsheetColumnWidths.average
+    + broadsheetColumnWidths.grade
+    + broadsheetColumnWidths.position;
   const broadsheetStudents = [...new Map(publishedBroadsheet.map((item) => [
     item.student_id,
     workspace.students.find((student) => (student.authUid || student.id) === item.student_id) || {
@@ -2293,17 +2640,27 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
               <i />
               <span>Session: <strong>{session}</strong></span>
             </div>
-            <div className="broadsheet-table-scroll">
-              <table className="broadsheet-table">
+            <div className="broadsheet-table-scroll" role="region" aria-label="Class results by subject; scroll horizontally to view all columns" tabIndex={0}>
+              <table className="broadsheet-table" style={{ minWidth: broadsheetTableMinWidth }}>
+                <colgroup>
+                  <col style={{ width: broadsheetColumnWidths.serial }} />
+                  <col style={{ width: broadsheetColumnWidths.student }} />
+                  <col style={{ width: broadsheetColumnWidths.gender }} />
+                  {broadsheetSubjects.map((subject) => <col key={subject} style={{ width: broadsheetColumnWidths.subject }} />)}
+                  <col style={{ width: broadsheetColumnWidths.total }} />
+                  <col style={{ width: broadsheetColumnWidths.average }} />
+                  <col style={{ width: broadsheetColumnWidths.grade }} />
+                  <col style={{ width: broadsheetColumnWidths.position }} />
+                </colgroup>
                 <thead><tr>
-                  <th rowSpan="2">S/N</th>
-                  <th rowSpan="2">Student&apos;s Name</th>
-                  <th rowSpan="2">Gender</th>
-                  {broadsheetSubjects.map((subject) => <th key={subject}>{subject}</th>)}
-                  <th rowSpan="2">Total Score</th>
-                  <th rowSpan="2">Average (%)</th>
-                  <th rowSpan="2">Grade</th>
-                  <th rowSpan="2">Position</th>
+                  <th scope="col">S/N</th>
+                  <th scope="col">Student&apos;s Name</th>
+                  <th scope="col">Gender</th>
+                  {broadsheetSubjects.map((subject) => <th key={subject} scope="col" title={subject}>{subject}</th>)}
+                  <th scope="col" className="broadsheet-summary-heading">Total Score</th>
+                  <th scope="col" className="broadsheet-summary-heading">Average (%)</th>
+                  <th scope="col" className="broadsheet-summary-heading">Grade</th>
+                  <th scope="col" className="broadsheet-summary-heading">Position</th>
                 </tr></thead>
                 <tbody>
                   {broadsheetStudentSummaries.map((summary, index) => {
@@ -2352,15 +2709,13 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
             </div>
             <footer className="broadsheet-signatures">
               <span className="broadsheet-signature-mark">
-                {broadsheetClassTeacher?.teacherSignatureUrl
-                  ? <img src={broadsheetClassTeacher.teacherSignatureUrl} alt="Class teacher signature" />
-                  : <strong>{broadsheetClassTeacher?.name || 'Class teacher'}</strong>}
+                {broadsheetClassTeacher?.teacherSignatureUrl && <img src={broadsheetClassTeacher.teacherSignatureUrl} alt="Class teacher signature" />}
+                <strong>{broadsheetClassTeacher?.name || 'Class teacher'}</strong>
                 <small>Class teacher signature</small>
               </span>
               <span className="broadsheet-signature-mark">
-                {workspace.profile.adminSignatureUrl
-                  ? <img src={workspace.profile.adminSignatureUrl} alt="Administrator signature" />
-                  : <strong>School Administrator</strong>}
+                {workspace.profile.adminSignatureUrl && <img src={workspace.profile.adminSignatureUrl} alt="Administrator signature" />}
+                <strong>School Administrator</strong>
                 <small>Administrator signature</small>
               </span>
               <span>Date: {new Date().toLocaleDateString()}</span>
@@ -2472,6 +2827,7 @@ function SettingsPage({ workspace, onSubmit, user }) {
   const [logoError, setLogoError] = useState('');
   const [adminSignatureFile, setAdminSignatureFile] = useState(null);
   const [adminSignaturePreview, setAdminSignaturePreview] = useState(workspace.profile.adminSignatureUrl || '');
+  const [signatureProcessing, setSignatureProcessing] = useState(false);
   const [signatureError, setSignatureError] = useState(workspace.profile.adminSignatureUnavailable
     ? ADMIN_SIGNATURE_SCHEMA_MESSAGE
     : '');
@@ -2508,10 +2864,11 @@ function SettingsPage({ workspace, onSubmit, user }) {
     };
     image.src = objectUrl;
   };
-  const handleAdminSignatureChange = (event) => {
+  const handleAdminSignatureChange = async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
     event.target.value = '';
+    setAdminSignatureFile(null);
     if (workspace.profile.adminSignatureUnavailable) {
       setSignatureError(ADMIN_SIGNATURE_SCHEMA_MESSAGE);
       return;
@@ -2524,17 +2881,24 @@ function SettingsPage({ workspace, onSubmit, user }) {
       setSignatureError('Choose a signature image smaller than 5 MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setAdminSignatureFile(file);
-      setAdminSignaturePreview(String(reader.result || ''));
+    setSignatureProcessing(true);
+    try {
+      const processedFile = await removeSignatureBackground(file);
+      if (processedFile.size > 5 * 1024 * 1024) {
+        throw new Error('The processed signature image exceeds 5 MB. Choose a smaller image.');
+      }
+      const preview = await readFileAsDataUrl(processedFile);
+      setAdminSignatureFile(processedFile);
+      setAdminSignaturePreview(preview);
       setSignatureError('');
-    };
-    reader.onerror = () => setSignatureError('This signature image could not be opened. Choose another file.');
-    reader.readAsDataURL(file);
+    } catch (error) {
+      setSignatureError(error instanceof Error ? error.message : 'Could not process this signature image.');
+    } finally {
+      setSignatureProcessing(false);
+    }
   };
   const publicPageUrl = `${window.location.origin}/?school_code=${encodeURIComponent(schoolCode)}`;
-  return <><PageHeading eyebrow="SCHOOL WORKSPACE" title="Settings" description="Manage your school profile and academic session." /><div className="settings-layout"><Panel title="School profile" className="settings-panel"><form className="settings-form" onSubmit={(event) => onSubmit(event, logoDataUri, adminSignatureFile)}><div className="logo-upload-row"><span className="logo-preview">{logoDataUri ? <img src={logoDataUri} alt="School logo preview" /> : <span>{workspace.profile.schoolName?.charAt(0).toUpperCase() || 'S'}</span>}</span><div className="logo-upload-controls"><strong>School logo</strong><small>Upload a square image, up to 10 MB.</small><label className="logo-upload-button">Choose image<input type="file" accept="image/*" onChange={handleLogoChange} /></label>{logoDataUri && <button className="logo-remove-button" type="button" onClick={() => { setLogoDataUri(''); setLogoError(''); }}>Remove logo</button>}</div></div>{logoError && <p className="logo-upload-error" role="alert">{logoError}</p>}{user.role === 'admin' && <div className="logo-upload-row admin-signature-upload"><span className="admin-signature-preview">{adminSignaturePreview ? <img src={adminSignaturePreview} alt="Administrator signature preview" /> : <span>Signature</span>}</span><div className="logo-upload-controls"><strong>ID-card administrator signature</strong><small>Upload a real signature image, up to 5 MB. It will appear on student ID cards.</small><label className="logo-upload-button">Choose signature<input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAdminSignatureChange} /></label></div></div>}{signatureError && <p className="logo-upload-error" role="alert">{signatureError}</p>}<label>School name<input name="schoolName" defaultValue={workspace.profile.schoolName} placeholder="Enter your school name" required /></label><label>School code<input name="schoolCode" value={schoolCode} onChange={(event) => setSchoolCode(event.target.value.toUpperCase())} placeholder="EJS/2000/0001" pattern="[A-Za-z0-9]{2,8}/[0-9]{4}/[0-9]{4}" required /></label><p className="school-public-link">Public school page: <a href={publicPageUrl}>{publicPageUrl}</a></p><div className="form-two"><label>Phone number<input name="phone" defaultValue={workspace.profile.phone} placeholder="School phone number" /></label><label>Currency<select name="currency" defaultValue={workspace.profile.currency || 'NGN'}><option value="NGN">NGN  ·  Nigerian naira</option><option value="USD">USD  ·  US dollar</option><option value="GBP">GBP  ·  British pound</option><option value="GHS">GHS  ·  Ghanaian cedi</option><option value="KES">KES  ·  Kenyan shilling</option></select></label></div><label>School address<input name="address" defaultValue={workspace.profile.address} placeholder="School address" /></label><div className="form-two"><label>Academic session<input name="session" defaultValue={workspace.profile.session} placeholder="2026/2027" /></label><label>Current term<select name="term" defaultValue={workspace.profile.term || 'First term'}><option>First term</option><option>Second term</option><option>Third term</option></select></label></div>{user.role === 'admin' && <fieldset className="report-design-settings"><legend>Report card design</legend><p>Choose the layout and school colors used on student and parent report cards.</p><div className="form-two"><label>Report card template<select name="reportCardTemplate" defaultValue={workspace.profile.reportCardTemplate || 'academic-blue'}><option value="academic-blue">Academic blue</option><option value="modern">Modern</option><option value="classic">Classic</option></select></label><label>Accent color<input name="reportCardAccent" type="color" defaultValue={workspace.profile.reportCardAccent || '#0752A0'} /></label></div><label>School motto<input name="reportCardMotto" maxLength="120" defaultValue={workspace.profile.reportCardMotto || ''} placeholder="Learning today, leading tomorrow" /></label></fieldset>}<div className="settings-footer"><span>Signed in as {user.role === 'student' ? 'Student account' : user.email || readableRole(user.role)}</span><button className="button-primary" type="submit">Save school profile</button></div></form></Panel><aside className="settings-aside"><span className="aside-shield"><Shield size={19} /></span><strong>Workspace data</strong><p>Share your public school page to introduce your school. Only public profile details appear there.</p></aside></div></>;
+  return <><PageHeading eyebrow="SCHOOL WORKSPACE" title="Settings" description="Manage your school profile and academic session." /><div className="settings-layout"><Panel title="School profile" className="settings-panel"><form className="settings-form" onSubmit={(event) => onSubmit(event, logoDataUri, adminSignatureFile)}><div className="logo-upload-row"><span className="logo-preview">{logoDataUri ? <img src={logoDataUri} alt="School logo preview" /> : <span>{workspace.profile.schoolName?.charAt(0).toUpperCase() || 'S'}</span>}</span><div className="logo-upload-controls"><strong>School logo</strong><small>Upload a square image, up to 10 MB.</small><label className="logo-upload-button">Choose image<input type="file" accept="image/*" onChange={handleLogoChange} /></label>{logoDataUri && <button className="logo-remove-button" type="button" onClick={() => { setLogoDataUri(''); setLogoError(''); }}>Remove logo</button>}</div></div>{logoError && <p className="logo-upload-error" role="alert">{logoError}</p>}{user.role === 'admin' && <div className="logo-upload-row admin-signature-upload"><span className="admin-signature-preview">{adminSignaturePreview ? <img src={adminSignaturePreview} alt="Administrator signature preview" /> : <span>Signature</span>}</span><div className="logo-upload-controls"><strong>ID-card administrator signature</strong><small>Upload a signature image up to 5 MB; white background is removed automatically.</small><label className="logo-upload-button">Choose signature<input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAdminSignatureChange} disabled={signatureProcessing} /></label></div></div>}{signatureError && <p className="logo-upload-error" role="alert">{signatureError}</p>}{signatureProcessing && <p className="quiet-empty" role="status">Removing signature background…</p>}<label>School name<input name="schoolName" defaultValue={workspace.profile.schoolName} placeholder="Enter your school name" required /></label><label>School code<input name="schoolCode" value={schoolCode} onChange={(event) => setSchoolCode(event.target.value.toUpperCase())} placeholder="EJS/2000/0001" pattern="[A-Za-z0-9]{2,8}/[0-9]{4}/[0-9]{4}" required /></label><p className="school-public-link">Public school page: <a href={publicPageUrl}>{publicPageUrl}</a></p><div className="form-two"><label>Phone number<input name="phone" defaultValue={workspace.profile.phone} placeholder="School phone number" /></label><label>Currency<select name="currency" defaultValue={workspace.profile.currency || 'NGN'}><option value="NGN">NGN  ·  Nigerian naira</option><option value="USD">USD  ·  US dollar</option><option value="GBP">GBP  ·  British pound</option><option value="GHS">GHS  ·  Ghanaian cedi</option><option value="KES">KES  ·  Kenyan shilling</option></select></label></div><label>School address<input name="address" defaultValue={workspace.profile.address} placeholder="School address" /></label><div className="form-two"><label>Academic session<input name="session" defaultValue={workspace.profile.session} placeholder="2026/2027" /></label><label>Current term<select name="term" defaultValue={workspace.profile.term || 'First term'}><option>First term</option><option>Second term</option><option>Third term</option></select></label></div>{user.role === 'admin' && <fieldset className="report-design-settings"><legend>Report card design</legend><p>Choose the layout and school colors used on student and parent report cards.</p><div className="form-two"><label>Report card template<select name="reportCardTemplate" defaultValue={workspace.profile.reportCardTemplate || 'academic-blue'}><option value="academic-blue">Academic blue</option><option value="modern">Modern</option><option value="classic">Classic</option></select></label><label>Accent color<input name="reportCardAccent" type="color" defaultValue={workspace.profile.reportCardAccent || '#0752A0'} /></label></div><label>School motto<input name="reportCardMotto" maxLength="120" defaultValue={workspace.profile.reportCardMotto || ''} placeholder="Learning today, leading tomorrow" /></label></fieldset>}<div className="settings-footer"><span>Signed in as {user.role === 'student' ? 'Student account' : user.email || readableRole(user.role)}</span><button className="button-primary" type="submit" disabled={signatureProcessing}>{signatureProcessing ? 'Processing signature…' : 'Save school profile'}</button></div></form></Panel><aside className="settings-aside"><span className="aside-shield"><Shield size={19} /></span><strong>Workspace data</strong><p>Share your public school page to introduce your school. Only public profile details appear there.</p></aside></div></>;
 }
 function SchoolGallerySettings({ user }) {
   const [photos, setPhotos] = useState([]);
@@ -2680,8 +3044,8 @@ function StudentParentSettingsPage({ user, workspace, onUpdate, onChangePassword
             gender: String(form.get('childGender') || ''),
             dateOfBirth: String(form.get('childDateOfBirth') || ''),
             stateOfOrigin: String(form.get('childStateOfOrigin') || ''),
-            className: String(form.get('childClassName') || ''),
-            subjects: form.getAll('childSubjects').map(String),
+            className: selectedChild.className || '',
+            subjects: selectedChild.subjects || [],
             parentName: String(form.get('name') || '').trim(),
             parentPhone: String(form.get('phone') || '').trim(),
             avatarUrl: avatarDataUri,
@@ -2747,8 +3111,6 @@ function StudentParentSettingsPage({ user, workspace, onUpdate, onChangePassword
               <label>Gender<select name="childGender" defaultValue={selectedChild.gender || ''} required><option value="">Select gender</option><option>Male</option><option>Female</option></select></label>
               <label>Date of birth<input name="childDateOfBirth" type="date" defaultValue={selectedChild.dateOfBirth || ''} required /></label>
               <label>State of origin<input name="childStateOfOrigin" defaultValue={selectedChild.stateOfOrigin || ''} required /></label>
-              <label>Class<select name="childClassName" defaultValue={selectedChild.className || ''}><option value="">Select class</option>{workspace.classes.map((item) => <option key={item.id} value={classLabel(item)}>{classLabel(item)}</option>)}</select></label>
-              <fieldset className="class-checkbox-field"><legend>Child subjects</legend>{[...new Set([...COMMON_SUBJECTS, ...workspace.classTimetable.map((item) => item.subject)])].sort().map((subject) => <label key={subject}><input type="checkbox" name="childSubjects" value={subject} defaultChecked={(selectedChild.subjects || []).includes(subject)} />{subject}</label>)}</fieldset>
             </>}
           </>}
           {error && <p className="form-alert" role="alert">{error}</p>}
@@ -2764,6 +3126,7 @@ function StudentParentSettingsPage({ user, workspace, onUpdate, onChangePassword
 function TeacherSettingsPage({ user, onSaveProfile, onChangePassword }) {
   const [profileError, setProfileError] = useState('');
   const [passwordError, setPasswordError] = useState('');
+  const [signatureProcessing, setSignatureProcessing] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [avatarFile, setAvatarFile] = useState(null);
@@ -2804,7 +3167,7 @@ function TeacherSettingsPage({ user, onSaveProfile, onChangePassword }) {
     }
     setAvatarFile(file);
   };
-  const selectSignature = (event) => {
+  const selectSignature = async (event) => {
     const file = event.target.files?.[0] || null;
     event.target.value = '';
     setProfileError('');
@@ -2818,7 +3181,18 @@ function TeacherSettingsPage({ user, onSaveProfile, onChangePassword }) {
       setProfileError('Choose a teacher signature smaller than 5 MB.');
       return;
     }
-    setSignatureFile(file);
+    setSignatureProcessing(true);
+    try {
+      const processedFile = await removeSignatureBackground(file);
+      if (processedFile.size > 5 * 1024 * 1024) {
+        throw new Error('The processed signature image exceeds 5 MB. Choose a smaller image.');
+      }
+      setSignatureFile(processedFile);
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not process this signature image.');
+    } finally {
+      setSignatureProcessing(false);
+    }
   };
   const saveProfile = async (event) => {
     event.preventDefault();
@@ -2859,7 +3233,7 @@ function TeacherSettingsPage({ user, onSaveProfile, onChangePassword }) {
       setPasswordBusy(false);
     }
   };
-  return <><PageHeading eyebrow="TEACHER ACCOUNT" title="Profile settings" description="Update your profile information, profile picture, signature, and sign-in password." /><div className="settings-layout teacher-settings-layout"><Panel title="Profile" className="settings-panel"><form className="settings-form" onSubmit={saveProfile}><div className="teacher-avatar-editor"><span className="teacher-avatar-preview">{avatarPreview ? <img src={avatarPreview} alt="Teacher profile preview" /> : user.name?.slice(0, 1) || 'T'}</span><div><strong>Profile picture</strong><small>JPEG, PNG, or WebP; maximum 5 MB.</small><label className="logo-upload-button">Choose photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectAvatar} /></label></div></div><div className="teacher-signature-editor"><span className="teacher-signature-preview">{signaturePreview ? <img src={signaturePreview} alt="Teacher signature preview" /> : <span>Signature</span>}</span><div><strong>Report card signature</strong><small>JPEG, PNG, or WebP; maximum 5 MB.</small><label className="logo-upload-button">Choose signature<input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectSignature} /></label></div></div><label>Full name<input name="name" defaultValue={user.name} required /></label><label>Email address<input value={user.email} readOnly /></label><label>Phone number<input name="phone" defaultValue={user.phone || ''} /></label>{profileError && <p className="form-alert" role="alert">{profileError}</p>}<div className="settings-footer"><span>Teacher account</span><button className="button-primary" type="submit" disabled={profileBusy}>{profileBusy ? 'Saving…' : 'Save profile'}</button></div></form></Panel><Panel title="Change password" className="settings-panel"><form className="settings-form" onSubmit={changePassword}><PasswordInput label="New password" name="password" minLength="8" autoComplete="new-password" required /><PasswordInput label="Confirm new password" name="confirmPassword" minLength="8" autoComplete="new-password" required />{passwordError && <p className="form-alert" role="alert">{passwordError}</p>}<div className="settings-footer"><span>Use at least 8 characters.</span><button className="button-primary" type="submit" disabled={passwordBusy}>{passwordBusy ? 'Updating…' : 'Change password'}</button></div></form></Panel></div></>;
+  return <><PageHeading eyebrow="TEACHER ACCOUNT" title="Profile settings" description="Update your profile information, profile picture, signature, and sign-in password." /><div className="settings-layout teacher-settings-layout"><Panel title="Profile" className="settings-panel"><form className="settings-form" onSubmit={saveProfile}><div className="teacher-avatar-editor"><span className="teacher-avatar-preview">{avatarPreview ? <img src={avatarPreview} alt="Teacher profile preview" /> : user.name?.slice(0, 1) || 'T'}</span><div><strong>Profile picture</strong><small>JPEG, PNG, or WebP; maximum 5 MB.</small><label className="logo-upload-button">Choose photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectAvatar} /></label></div></div><div className="teacher-signature-editor"><span className="teacher-signature-preview">{signaturePreview ? <img src={signaturePreview} alt="Teacher signature preview" /> : <span>Signature</span>}</span><div><strong>Report card signature</strong><small>JPEG, PNG, or WebP; white background removed automatically. Maximum 5 MB.</small><label className="logo-upload-button">Choose signature<input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectSignature} disabled={signatureProcessing} /></label></div></div><label>Full name<input name="name" defaultValue={user.name} required /></label><label>Email address<input value={user.email} readOnly /></label><label>Phone number<input name="phone" defaultValue={user.phone || ''} /></label>{profileError && <p className="form-alert" role="alert">{profileError}</p>}{signatureProcessing && <p className="quiet-empty" role="status">Removing signature background…</p>}<div className="settings-footer"><span>Teacher account</span><button className="button-primary" type="submit" disabled={profileBusy || signatureProcessing}>{profileBusy ? 'Saving…' : 'Save profile'}</button></div></form></Panel><Panel title="Change password" className="settings-panel"><form className="settings-form" onSubmit={changePassword}><PasswordInput label="New password" name="password" minLength="8" autoComplete="new-password" required /><PasswordInput label="Confirm new password" name="confirmPassword" minLength="8" autoComplete="new-password" required />{passwordError && <p className="form-alert" role="alert">{passwordError}</p>}<div className="settings-footer"><span>Use at least 8 characters.</span><button className="button-primary" type="submit" disabled={passwordBusy}>{passwordBusy ? 'Updating…' : 'Change password'}</button></div></form></Panel></div></>;
 }
 const FORM_CONFIG = {
   student: { title: 'Add a student', submit: 'Add student', fields: [['name', 'Student full name', 'e.g. Ada Okafor'], ['gender', 'Gender', 'Select gender', 'select', ['Male', 'Female']], ['dateOfBirth', 'Date of birth', '', 'date'], ['stateOfOrigin', 'State of origin', 'e.g. Lagos'], ['className', 'Class and arm', 'Select a class', 'studentClass'], ['subjects', 'Subjects the student will do', 'Select one or more subjects', 'studentSubjects'], ['parentName', 'Parent / guardian name', 'Required'], ['parentPhone', 'Parent phone number', 'Required'], ['password', 'Temporary student password', 'At least 8 characters', 'password']] },
@@ -3149,7 +3523,8 @@ function IdCardDialog({ card, workspace, onClose, onGenerateStudentCredentials }
         <footer className="print-id-footer">
           <span>{type === 'Student' ? 'STUDENT IDENTITY CARD' : 'STAFF IDENTITY CARD'}</span>
           <span className="id-card-admin-signature">
-            {workspace.profile.adminSignatureUrl ? <img src={workspace.profile.adminSignatureUrl} alt="Administrator signature" /> : <strong>School Administrator</strong>}
+            {workspace.profile.adminSignatureUrl && <img src={workspace.profile.adminSignatureUrl} alt="Administrator signature" />}
+            <strong>School Administrator</strong>
             <small>Administrator</small>
           </span>
           <span>{workspace.profile.session || '2026/2027'}</span>

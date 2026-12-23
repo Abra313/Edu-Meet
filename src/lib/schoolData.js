@@ -159,6 +159,7 @@ export async function loadSchoolContext(authUser) {
   if (workspaceError && workspaceError.code !== 'PGRST116') throw workspaceError;
 
   const workspace = normalizeWorkspace(workspaceData && typeof workspaceData === 'object' ? workspaceData : null);
+  const schoolName = school?.name || workspace.profile.schoolName || fallbackUser.schoolName;
   if (profile?.role === 'admin') {
     const { data: staffProfiles, error: staffProfilesError } = await supabase
       .from('profiles')
@@ -207,7 +208,7 @@ export async function loadSchoolContext(authUser) {
   }
   workspace.profile = {
     ...workspace.profile,
-    schoolName: school?.name || fallbackUser.schoolName,
+    schoolName,
     schoolCode: school?.school_code || workspace.profile.schoolCode || '',
     phone: school?.phone || workspace.profile.phone || '',
     address: school?.address || workspace.profile.address || '',
@@ -265,7 +266,7 @@ export async function loadSchoolContext(authUser) {
     name: profile?.full_name || fallbackUser.name,
     email: authUser.email || profile?.email || fallbackUser.email,
     schoolId: schoolId,
-    schoolName: school?.name || fallbackUser.schoolName,
+    schoolName,
     role: profile?.role || fallbackUser.role,
     status: profile?.status || 'Active',
     phone: profile?.phone || '',
