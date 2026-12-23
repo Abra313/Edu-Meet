@@ -237,7 +237,7 @@ export async function loadSchoolContext(authUser) {
   }
 
   let classParentsUnavailable = false;
-  if (profile?.role === 'teacher') {
+  if (profile?.role === 'teacher' && (profile?.teacher_type || 'class') === 'class') {
     const { data: classParents, error: classParentsError } = await supabase.rpc('get_my_class_parents');
     if (classParentsError) {
       if (classParentsError.code === 'PGRST202' || /get_my_class_parents/i.test(classParentsError.message || '')) {
@@ -251,6 +251,14 @@ export async function loadSchoolContext(authUser) {
         ...(Array.isArray(classParents) ? classParents : []),
       ];
     }
+  } else if (profile?.role === 'teacher') {
+    workspace.staff = workspace.staff.filter((staffMember) => staffMember.role !== 'parent');
+    workspace.students = workspace.students.map((student) => {
+      const visibleStudent = { ...student };
+      delete visibleStudent.parentName;
+      delete visibleStudent.parentPhone;
+      return visibleStudent;
+    });
   }
 
   const { data: cbtData, error: cbtError } = await supabase.rpc('get_my_cbt_data');
@@ -338,6 +346,23 @@ export async function saveSchoolWorkspace(workspace) {
 
   const { error } = await supabase.rpc('save_my_school_workspace', { workspace_data: workspace });
   if (error) throw error;
+}
+
+export async function invokeAiCompanion(body) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+
+  const { data, error } = await supabase.functions.invoke('ai-companion', { body });
+  if (error) {
+    const context = error.context;
+    if (context instanceof Response) {
+      const responseBody = await context.clone().json().catch(() => null);
+      throw new Error(responseBody?.error || responseBody?.message || `The AI Companion request failed (HTTP ${context.status}).`);
+    }
+    throw new Error(error.message || 'Could not reach the AI Companion service.');
+  }
+  if (data?.error) throw new Error(String(data.error));
+  if (!data || typeof data !== 'object') throw new Error('The AI Companion returned an invalid response.');
+  return data;
 }
 
 export async function provisionSchoolMember(member) {

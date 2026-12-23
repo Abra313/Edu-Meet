@@ -1,2 +1,5 @@
 [functions.student-sign-in]
 verify_jwt = false
+
+[functions.ai-companion]
+verify_jwt = true
