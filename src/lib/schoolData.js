@@ -100,6 +100,66 @@ export async function deleteInactivePlatformSchool(schoolId) {
   }
 }
 
+export async function setPlatformSchoolStatus(schoolId, status, reason = '') {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+  const { error } = await supabase.rpc('set_platform_school_status', {
+    target_school_id: schoolId,
+    target_status: status,
+    reason,
+  });
+  if (error) throw new Error(error.message || 'Could not update the school status.');
+}
+
+export async function listPlatformUsers() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('list_platform_users');
+  if (error) throw new Error(error.message || 'Could not load platform users.');
+  return Array.isArray(data) ? data : [];
+}
+
+export async function setPlatformUserStatus(userId, status, reason = '') {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { error } = await supabase.rpc('set_platform_user_status', {
+    target_user_id: userId,
+    target_status: status,
+    reason,
+  });
+  if (error) throw new Error(error.message || 'Could not update the user status.');
+}
+
+export async function setPlatformAdmin(userId, enabled) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { error } = await supabase.rpc('set_platform_admin', {
+    target_user_id: userId,
+    should_be_admin: enabled,
+  });
+  if (error) throw new Error(error.message || 'Could not update platform administrator access.');
+}
+
+export async function listPlatformAuditLogs(limit = 100) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('list_platform_audit_logs', { limit_count: limit });
+  if (error) throw new Error(error.message || 'Could not load audit logs.');
+  return Array.isArray(data) ? data : [];
+}
+
+export async function getPlatformSettings() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('get_platform_settings');
+  if (error) throw new Error(error.message || 'Could not load platform settings.');
+  return data && typeof data === 'object' ? data : {};
+}
+
+export async function updatePlatformSetting(key, value) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { error } = await supabase.rpc('update_platform_setting', {
+    setting_key: key,
+    setting_value: value,
+  });
+  if (error) throw new Error(error.message || 'Could not update the platform setting.');
+}
+
 export async function loadSchoolContext(authUser) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
 

@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import LandingPage from './LandingPage.jsx';
 import { supabase, supabaseConfigured } from './lib/supabase.js';
-import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, listParentPaymentReceipts, markSchoolNotificationRead, generateStudentLoginCredentials, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, countPendingStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listMyPaidAccessGrants, listMyPublishedResultScopes, initializeStudentAccessPayment, verifyStudentAccessPayment, listSchoolFeeSchedules, createSchoolFeeSchedule, deleteSchoolFeeSchedule, generateSchoolFeeInvoice, listSchoolFeeInvoices, recordSchoolFeeInvoicePayment, initializeSchoolFeeInvoicePayment, verifySchoolFeeInvoicePayment, listSchoolPaystackBanks, verifySchoolPaystackBankAccount, createSchoolPaystackSubaccount, getSchoolPaystackAccount, subscribeToSchoolFinanceUpdates, subscribeToSchoolPaystackAccount, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, deleteInactivePlatformSchool, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
+import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, listParentPaymentReceipts, markSchoolNotificationRead, generateStudentLoginCredentials, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, countPendingStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listMyPaidAccessGrants, listMyPublishedResultScopes, initializeStudentAccessPayment, verifyStudentAccessPayment, listSchoolFeeSchedules, createSchoolFeeSchedule, deleteSchoolFeeSchedule, generateSchoolFeeInvoice, listSchoolFeeInvoices, recordSchoolFeeInvoicePayment, initializeSchoolFeeInvoicePayment, verifySchoolFeeInvoicePayment, listSchoolPaystackBanks, verifySchoolPaystackBankAccount, createSchoolPaystackSubaccount, getSchoolPaystackAccount, subscribeToSchoolFinanceUpdates, subscribeToSchoolPaystackAccount, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, deleteInactivePlatformSchool, setPlatformSchoolStatus, listPlatformUsers, setPlatformUserStatus, setPlatformAdmin, listPlatformAuditLogs, getPlatformSettings, updatePlatformSetting, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
 import { clearPendingWorkspaceSync, deletePendingSyncOperation, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
 import { getBrowserInstallPrompt } from './lib/pwa.js';
 import { readFileAsDataUrl, removeSignatureBackground } from './lib/signatureImage.js';
@@ -944,6 +944,9 @@ function App() {
     if (user.role === 'super-admin') return [
       NAVIGATION[0],
       { id: 'access', label: 'Schools', icon: School },
+      { id: 'platform-users', label: 'Users', icon: Users },
+      { id: 'platform-audit', label: 'Audit logs', icon: Activity },
+      { id: 'platform-settings', label: 'Platform settings', icon: Settings },
     ];
     if (user.role === 'teacher') {
       const teacherType = user.teacherProfile?.teacherType;
@@ -1676,6 +1679,9 @@ function App() {
               ? <StudentParentSettingsPage user={user} workspace={workspace} onUpdate={updateSchoolMember} onChangePassword={changeTeacherPassword} onWorkspaceUpdated={setWorkspace} />
             : <><SettingsPage workspace={workspace} onSubmit={saveSettings} user={user} /><SchoolGallerySettings user={user} /></>)}
           {activePage === 'access' && user.role === 'super-admin' && <SuperAdminDashboard showAllSchools />}
+          {activePage === 'platform-users' && user.role === 'super-admin' && <PlatformUsersPage />}
+          {activePage === 'platform-audit' && user.role === 'super-admin' && <PlatformAuditPage />}
+          {activePage === 'platform-settings' && user.role === 'super-admin' && <PlatformSettingsPage />}
         </div></div>
       </main>
       {modal && <RecordModal kind={modal} workspace={workspace} user={user} initialDay={timetableModalDay} onClose={() => setModal('')} onSave={addRecord} />}
@@ -1790,6 +1796,7 @@ function SuperAdminDashboard({ showAllSchools = false, onNavigate }) {
   const [growthMonths, setGrowthMonths] = useState(12);
   const [reloadKey, setReloadKey] = useState(0);
   const [deletingSchoolId, setDeletingSchoolId] = useState('');
+  const [changingSchoolId, setChangingSchoolId] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -1832,6 +1839,22 @@ function SuperAdminDashboard({ showAllSchools = false, onNavigate }) {
       setError(deleteError instanceof Error ? deleteError.message : 'Could not delete the inactive school.');
     } finally {
       setDeletingSchoolId('');
+    }
+  };
+  const handleChangeSchoolStatus = async (school, status) => {
+    if (changingSchoolId) return;
+    const reason = window.prompt(`Reason for ${status === 'suspended' ? 'suspending' : 'changing'} ${school.name || 'this school'}?`) || '';
+    if (reason === null) return;
+    setChangingSchoolId(school.id);
+    setActionNotice('');
+    try {
+      await setPlatformSchoolStatus(school.id, status, reason);
+      setActionNotice(`${school.name || 'School'} is now ${status}.`);
+      setReloadKey((key) => key + 1);
+    } catch (statusError) {
+      setError(statusError instanceof Error ? statusError.message : 'Could not update the school status.');
+    } finally {
+      setChangingSchoolId('');
     }
   };
 
@@ -1892,6 +1915,8 @@ function SuperAdminDashboard({ showAllSchools = false, onNavigate }) {
       {!loading && !error && visibleSchools.length > 0 && <div className="table-scroll"><table><thead><tr>{['School', 'Code', ...(showAllSchools ? ['Location', 'Subscription'] : []), 'Status', 'Staff', 'Students', 'Parents', 'Created', ...(showAllSchools ? ['Actions'] : [])].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>{visibleSchools.map((school) => {
         const inactive = String(school.status || '').trim().toLowerCase() === 'inactive';
         const deleting = deletingSchoolId === school.id;
+        const changing = changingSchoolId === school.id;
+        const suspended = String(school.status || '').trim().toLowerCase() === 'suspended';
         return <tr key={school.id}>
           <td><span className="person-cell"><i className="table-avatar avatar-blue">{String(school.name || 'S').slice(0, 1)}</i><strong>{school.name || 'Unnamed school'}</strong></span></td>
           <td>{school.schoolCode || '-'}</td>
@@ -1902,10 +1927,199 @@ function SuperAdminDashboard({ showAllSchools = false, onNavigate }) {
           <td>{Number(school.studentCount || 0).toLocaleString()}</td>
           <td>{Number(school.parentCount || 0).toLocaleString()}</td>
           <td>{school.createdAt ? new Date(school.createdAt).toLocaleDateString() : '-'}</td>
-          {showAllSchools && <td>{inactive && <button className="text-link delete-link" type="button" disabled={Boolean(deletingSchoolId)} onClick={() => handleDeleteSchool(school)}><Trash2 size={14} />{deleting ? 'Deleting…' : 'Delete'}</button>}</td>}
+          {showAllSchools && <td>{changing ? 'Updating…' : <>
+            {suspended
+              ? <button className="text-link" type="button" disabled={Boolean(changingSchoolId)} onClick={() => handleChangeSchoolStatus(school, 'active')}>Reactivate</button>
+              : <button className="text-link delete-link" type="button" disabled={Boolean(changingSchoolId)} onClick={() => handleChangeSchoolStatus(school, 'suspended')}>Suspend</button>}
+            {inactive && <button className="text-link delete-link" type="button" disabled={Boolean(deletingSchoolId)} onClick={() => handleDeleteSchool(school)}><Trash2 size={14} />{deleting ? 'Deleting…' : 'Delete'}</button>}
+          </>}</td>}
         </tr>;
       })}</tbody></table></div>}
     </Panel>
+  </>;
+}
+
+function PlatformUsersPage() {
+  const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [query, setQuery] = useState('');
+  const [busyId, setBusyId] = useState('');
+
+  const reload = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      setUsers(await listPlatformUsers());
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Could not load platform users.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { reload(); }, []);
+
+  const updateUserStatus = async (account) => {
+    const suspended = account.status === 'suspended';
+    const reason = window.prompt(`Reason for ${suspended ? 'reactivating' : 'suspending'} ${account.name || account.email}?`) || '';
+    setBusyId(account.id);
+    setNotice('');
+    setError('');
+    try {
+      await setPlatformUserStatus(account.id, suspended ? 'active' : 'suspended', reason);
+      setNotice(`${account.name || account.email} was ${suspended ? 'reactivated' : 'suspended'}.`);
+      await reload();
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : 'Could not update the user.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const updateAdminRole = async (account) => {
+    const action = account.isPlatformAdmin ? 'revoke' : 'grant';
+    if (!window.confirm(`${action === 'grant' ? 'Grant' : 'Revoke'} platform administrator access for ${account.name || account.email}?`)) return;
+    setBusyId(account.id);
+    setNotice('');
+    setError('');
+    try {
+      await setPlatformAdmin(account.id, action === 'grant');
+      setNotice(`Platform administrator access was ${action === 'grant' ? 'granted to' : 'revoked from'} ${account.name || account.email}.`);
+      await reload();
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : 'Could not update administrator access.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const visibleUsers = users.filter((account) =>
+    `${account.name || ''} ${account.email || ''} ${account.role || ''} ${account.schoolName || ''}`
+      .toLowerCase()
+      .includes(query.trim().toLowerCase())
+  );
+
+  return <>
+    <PageHeading eyebrow="PLATFORM ADMINISTRATION" title="Users" description="Search accounts, suspend access, and manage platform administrators." />
+    <Panel title="Account directory" className="table-panel">
+      <div className="toolbar"><label className="search-box"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search users, schools, or roles" /></label></div>
+      {notice && <div className="notice-banner" role="status">{notice}</div>}
+      {error && <div className="notice-banner" role="alert">{error}</div>}
+      {loading ? <p className="quiet-empty">Loading platform users…</p> : visibleUsers.length === 0 ? <p className="quiet-empty">No users match this search.</p> : <div className="table-scroll"><table>
+        <thead><tr>{['User', 'Role', 'School', 'Status', 'Created', 'Actions'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead>
+        <tbody>{visibleUsers.map((account) => <tr key={account.id}>
+          <td><span className="person-cell"><i className="table-avatar avatar-blue">{String(account.name || account.email || 'U').slice(0, 1).toUpperCase()}</i><span><strong>{account.name || 'Unnamed user'}</strong><small>{account.email || '-'}</small></span></span></td>
+          <td>{account.isPlatformAdmin ? 'Super Admin' : account.role || '-'}</td>
+          <td>{account.schoolName || '-'}</td>
+          <td><span className={`status-tag ${account.status === 'active' ? 'status-active' : 'status-pending'}`}>{account.status || 'active'}</span></td>
+          <td>{account.createdAt ? new Date(account.createdAt).toLocaleDateString() : '-'}</td>
+          <td>
+            <button className="text-link" type="button" disabled={busyId === account.id} onClick={() => updateUserStatus(account)}>
+              {busyId === account.id ? 'Updating…' : account.status === 'suspended' ? 'Reactivate' : 'Suspend'}
+            </button>
+            <button className="text-link" type="button" disabled={busyId === account.id} onClick={() => updateAdminRole(account)}>
+              {account.isPlatformAdmin ? 'Remove admin' : 'Make admin'}
+            </button>
+          </td>
+        </tr>)}</tbody>
+      </table></div>}
+    </Panel>
+  </>;
+}
+
+function PlatformAuditPage() {
+  const [logs, setLogs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    listPlatformAuditLogs(250)
+      .then((rows) => { if (active) setLogs(rows); })
+      .catch((loadError) => { if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load audit logs.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  return <>
+    <PageHeading eyebrow="SECURITY" title="Audit logs" description="Review privileged platform actions and configuration changes." />
+    <Panel title="Recent activity" className="table-panel">
+      {loading ? <p className="quiet-empty">Loading audit logs…</p> : error ? <div className="notice-banner" role="alert">{error}</div> : !logs.length ? <p className="quiet-empty">No privileged actions have been recorded yet.</p> : <div className="table-scroll"><table>
+        <thead><tr>{['Time', 'Actor', 'Action', 'Target', 'Details'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead>
+        <tbody>{logs.map((log, index) => <tr key={`${log.createdAt}-${index}`}>
+          <td>{log.createdAt ? new Date(log.createdAt).toLocaleString() : '-'}</td>
+          <td><strong>{log.actorName || 'System'}</strong><small>{log.actorEmail || ''}</small></td>
+          <td>{log.action}</td>
+          <td>{log.targetType ? `${log.targetType}: ${log.targetId || '-'}` : '-'}</td>
+          <td>{log.metadata && Object.keys(log.metadata).length ? JSON.stringify(log.metadata) : '-'}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    </Panel>
+  </>;
+}
+
+function PlatformSettingsPage() {
+  const [settings, setSettings] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    getPlatformSettings()
+      .then((value) => { if (active) setSettings(value); })
+      .catch((loadError) => { if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load platform settings.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const saveSetting = async (key, value) => {
+    setSaving(key);
+    setNotice('');
+    setError('');
+    try {
+      await updatePlatformSetting(key, value);
+      setSettings((current) => ({ ...current, [key]: value }));
+      setNotice('Platform setting updated.');
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Could not update the setting.');
+    } finally {
+      setSaving('');
+    }
+  };
+
+  const toggleSetting = (key) => {
+    const current = settings[key]?.enabled === true;
+    saveSetting(key, { enabled: !current });
+  };
+
+  return <>
+    <PageHeading eyebrow="SYSTEM" title="Platform settings" description="Control global platform behavior and operational access." />
+    {loading ? <p className="quiet-empty">Loading platform settings…</p> : <>
+      {notice && <div className="notice-banner" role="status">{notice}</div>}
+      {error && <div className="notice-banner" role="alert">{error}</div>}
+      <div className="dashboard-grid">
+        {[
+          ['maintenance_mode', 'Maintenance mode', 'Prevent normal access while platform maintenance is performed.'],
+          ['registration_enabled', 'School registration', 'Allow new schools to create accounts.'],
+          ['require_mfa', 'Require MFA', 'Require multi-factor authentication for privileged accounts.'],
+        ].map(([key, title, description]) => <Panel key={key} title={title} className="table-panel">
+          <p>{description}</p>
+          <button className="primary-button" type="button" disabled={saving === key} onClick={() => toggleSetting(key)}>
+            {saving === key ? 'Saving…' : settings[key]?.enabled ? 'Disable' : 'Enable'}
+          </button>
+        </Panel>)}
+        <Panel title="Support message" className="table-panel">
+          <label>Message<input value={settings.support_message?.text || ''} onChange={(event) => setSettings((current) => ({ ...current, support_message: { text: event.target.value } }))} /></label>
+          <button className="primary-button" type="button" disabled={saving === 'support_message'} onClick={() => saveSetting('support_message', settings.support_message || { text: '' })}>
+            {saving === 'support_message' ? 'Saving…' : 'Save message'}
+          </button>
+        </Panel>
+      </div>
+    </>}
   </>;
 }
 
