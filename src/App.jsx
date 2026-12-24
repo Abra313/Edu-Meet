@@ -349,7 +349,6 @@ function App() {
   const [paidAccessGrants, setPaidAccessGrants] = useState([]);
   const [accessStatusLoading, setAccessStatusLoading] = useState(false);
   const [accessPaymentBusy, setAccessPaymentBusy] = useState('');
-  const [invoiceRefreshToken, setInvoiceRefreshToken] = useState(0);
   const [onlineState, setOnlineState] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [publicSchool, setPublicSchool] = useState(null);
@@ -571,17 +570,16 @@ function App() {
     verifySchoolFeeInvoicePayment(reference)
       .then((result) => {
         if (!active) return;
-        setInvoiceRefreshToken((current) => current + 1);
         if (result.paid) {
-          setNotice(`Invoice payment confirmed. Receipt ${result.receiptNumber || ''} is now available.`);
+          setNotice(`Payment confirmed. Receipt ${result.receiptNumber || ''} is now available.`);
         } else if (result.overpaid) {
-          setNotice('The payment succeeded, but the invoice balance changed while checkout was open. Contact the school administrator to resolve the extra payment.');
+          setNotice('The payment succeeded, but the amount due changed while checkout was open. Contact the school administrator to resolve the extra payment.');
         } else {
-          setNotice('Paystack has not confirmed this invoice payment yet. The invoice balance was not changed.');
+          setNotice('Paystack has not confirmed the payment yet.');
         }
       })
       .catch((error) => {
-        if (active) setNotice(`Could not verify the invoice payment. ${error instanceof Error ? error.message : 'Please try again.'}`);
+        if (active) setNotice(`Could not verify the payment. ${error instanceof Error ? error.message : 'Please try again.'}`);
       });
     return () => { active = false; };
   }, [user?.uid, user?.role]);
@@ -1633,7 +1631,7 @@ function App() {
           {notice && <div className="notice-banner"><Check size={16} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
           {activePage === 'home' && (user.role === 'super-admin'
             ? <SuperAdminDashboard onNavigate={navigate} />
-            : <HomePage user={user} workspace={visibleWorkspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} onStudentIdCard={openStudentIdCard} onParentIdCard={openParentIdCard} onViewPaymentReceipt={setSelectedPaymentReceipt} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={paidAccessGrants} accessBusy={accessPaymentBusy === 'id_card'} invoiceRefreshToken={invoiceRefreshToken} />)}
+            : <HomePage user={user} workspace={visibleWorkspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} onStudentIdCard={openStudentIdCard} onParentIdCard={openParentIdCard} onViewPaymentReceipt={setSelectedPaymentReceipt} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={paidAccessGrants} accessBusy={accessPaymentBusy === 'id_card'} />)}
           {activePage === 'ai-companion' && user.role === 'student' && <AICompanionPage user={user} workspace={workspace} />}
           {activePage === 'calendar' && <CalendarPage user={user} events={visibleEvents} onAdd={() => setModal('event')} />}
           {activePage === 'people' && <PeoplePage workspace={workspace} query={query} setQuery={setQuery} user={user} onAdd={(kind) => setModal(kind)} onBulkAdd={bulkAddStudents} onViewStudentIdCard={openAdminStudentIdCard} onUpdate={async (member) => {
@@ -1911,7 +1909,7 @@ function SuperAdminDashboard({ showAllSchools = false, onNavigate }) {
   </>;
 }
 
-function HomePage({ user, workspace, onNavigate, onAdd, onStudentIdCard, onParentIdCard, onViewPaymentReceipt, idCardAccessGranted, idCardPrice, idCardGrants, accessBusy, invoiceRefreshToken }) {
+function HomePage({ user, workspace, onNavigate, onAdd, onStudentIdCard, onParentIdCard, onViewPaymentReceipt, idCardAccessGranted, idCardPrice, idCardGrants, accessBusy }) {
   const { students, staff, classes, attendance, payments, announcements, events } = workspace;
   const classTeacherProfile = user.role === 'teacher'
     ? staff.find((item) => item.authUid === user.uid || item.email === user.email)
@@ -1925,7 +1923,7 @@ function HomePage({ user, workspace, onNavigate, onAdd, onStudentIdCard, onParen
   const greetingName = user.name?.split(' ')[0] || 'there';
   return <>
     <PageHeading eyebrow="SCHOOL OVERVIEW" title={`Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, ${greetingName}`} description={`${workspace.profile.term || 'First term'}  ·  ${workspace.profile.session || '2026/2027'} session`} actions={<span className="live-pill"><i /> SCHOOL WORKSPACE</span>} />
-    {isStudent ? <StudentOverview user={user} workspace={workspace} onNavigate={onNavigate} onStudentIdCard={onStudentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} accessBusy={accessBusy} /> : user.role === 'parent' ? <ParentOverview user={user} workspace={workspace} onNavigate={onNavigate} onParentIdCard={onParentIdCard} onViewReceipt={onViewPaymentReceipt} idCardPrice={idCardPrice} idCardGrants={idCardGrants} accessBusy={accessBusy} invoiceRefreshToken={invoiceRefreshToken} /> : <>
+    {isStudent ? <StudentOverview user={user} workspace={workspace} onNavigate={onNavigate} onStudentIdCard={onStudentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} accessBusy={accessBusy} /> : user.role === 'parent' ? <ParentOverview user={user} workspace={workspace} onNavigate={onNavigate} onParentIdCard={onParentIdCard} onViewReceipt={onViewPaymentReceipt} idCardPrice={idCardPrice} idCardGrants={idCardGrants} accessBusy={accessBusy} /> : <>
       <div className="metric-grid"><MetricCard label="Total students" value={students.length.toLocaleString()} note="Enrolled this session" icon={GraduationCap} tone="green" />{user.role !== 'teacher' && <MetricCard label="Active staff" value={staff.filter((item) => item.status !== 'Inactive').length.toLocaleString()} note={`${staff.filter((item) => item.role === 'teacher').length} teachers`} icon={Users} tone="blue" />}<MetricCard label="Present today" value={todayAttendance.length ? `${present} / ${todayAttendance.length}` : '"'} note={todayAttendance.length ? `${todayAttendance.filter((item) => item.status === 'Absent').length} absent` : 'Attendance not recorded yet'} icon={ClipboardCheck} tone="amber" />{user.role !== 'teacher' && <MetricCard label="Fees collected" value={money(collection, workspace.profile.currency)} note="This month" icon={Coins} tone="coral" />}</div>
       <div className="dashboard-grid"><Panel title="School activity" className="activity-panel"><div className="activity-summary"><div><span className="chart-kicker">STUDENT ATTENDANCE</span><strong>{todayAttendance.length ? `${Math.round((present / todayAttendance.length) * 100)}%` : '"'}</strong><small>{todayAttendance.length ? `${present} students present today` : "Mark today's attendance to see a summary"}</small></div><div className="donut" style={{ '--percent': todayAttendance.length ? `${(present / todayAttendance.length) * 100}%` : '0%' }}><span>{todayAttendance.length ? `${Math.round((present / todayAttendance.length) * 100)}%` : '0%'}</span></div></div><div className="chart-baseline"><span>Attendance updates appear here as your school records them.</span></div></Panel>{(user.role === 'admin' || canPlanTimetable) && <Panel title="Quick actions" className="quick-panel"><div className="quick-actions">{user.role === 'admin' && <><button onClick={() => onAdd('student')}><span className="quick-icon green"><Users size={18} /></span><span><strong>Add a student</strong><small>Register a learner</small></span><ArrowRight size={15} /></button><button onClick={() => onAdd('announcement')}><span className="quick-icon amber"><Bell size={18} /></span><span><strong>Share an update</strong><small>Post a school announcement</small></span><ArrowRight size={15} /></button></>}{canPlanTimetable && <button onClick={() => onAdd('period')}><span className="quick-icon blue"><CalendarDays size={18} /></span><span><strong>Plan extra-curricular subject or activity</strong><small>Schedule class subjects and school activities</small></span><ArrowRight size={15} /></button>}</div></Panel>}<Panel title="Recent announcements" link="View all" onClick={() => onNavigate('updates')} className="announcements-panel">{announcements.length ? <div className="announcement-list">{announcements.slice(0, 4).map((item) => <AnnouncementRow key={item.id} item={item} workspace={workspace} />)}</div> : <div className="compact-empty"><Bell size={19} /><span><strong>No announcements yet</strong><small>School updates will appear here.</small></span><button onClick={() => onAdd('announcement')} aria-label="Create announcement"><Plus size={17} /></button></div>}</Panel><Panel title="Upcoming events" link="View calendar" onClick={() => onNavigate('calendar')} className="events-panel">{events.filter((item) => item.date >= todayKey()).length ? events.filter((item) => item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 3).map((event) => <div className="event-row" key={event.id}><span className="event-date"><strong>{new Date(`${event.date}T00:00:00`).getDate()}</strong><small>{new Date(`${event.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short' })}</small></span><span><strong>{event.title}</strong><small>{event.type || 'School event'}</small></span></div>) : <div className="compact-empty"><CalendarDays size={19} /><span><strong>No upcoming events</strong><small>Add school events and deadlines.</small></span><button onClick={() => onAdd('event')} aria-label="Add event"><Plus size={17} /></button></div>}</Panel></div>
       {user.role === 'super-admin' && <div className="super-admin-note"><Shield size={16} /><span><strong>Account access</strong> Assign school account roles from the access panel below.</span></div>}
@@ -2125,7 +2123,7 @@ function AICompanionPage({ user, workspace }) {
     </div>
   </>;
 }
-function ParentOverview({ user, workspace, onNavigate, onParentIdCard, onViewReceipt, idCardPrice, idCardGrants = [], accessBusy, invoiceRefreshToken }) {
+function ParentOverview({ user, workspace, onNavigate, onParentIdCard, onViewReceipt, idCardPrice, idCardGrants = [], accessBusy }) {
   const children = workspace.students;
   const childAdmissions = new Set(children.map((student) => String(student.admissionNumber || '').trim().toUpperCase()));
   const receipts = workspace.payments
@@ -2148,7 +2146,6 @@ function ParentOverview({ user, workspace, onNavigate, onParentIdCard, onViewRec
         && String(grant.student_admission_number || '').toUpperCase() === String(student.admissionNumber || '').toUpperCase());
       return <button key={student.id} className="button-primary" type="button" disabled={accessBusy} onClick={() => onParentIdCard(student)}>{accessBusy ? 'Opening Paystack…' : granted ? `View ID card · ${student.name}` : `Pay ${money(500 + idCardPrice, 'NGN')} · ${student.name}`}</button>;
     })}</div></Panel>}
-    <ParentSchoolInvoices user={user} workspace={workspace} onViewReceipt={onViewReceipt} refreshToken={invoiceRefreshToken} />
     <Panel title="Payment receipts" className="parent-receipts-panel">
       {receipts.length
         ? <div className="parent-receipt-list">{receipts.slice(0, 8).map((payment) => <article className="parent-receipt-row" key={payment.id}>
@@ -4000,10 +3997,8 @@ function SchoolPaystackSetup({ workspace, user }) {
 function FinancePage({ workspace, user, onAdd, onSavePricing, onViewReceipt }) {
   const [pricingError, setPricingError] = useState('');
   const [pricingBusy, setPricingBusy] = useState(false);
-  const [schoolFeeData, setSchoolFeeData] = useState({ schedules: [], invoices: [] });
   const month = todayKey().slice(0, 7);
-  const invoicePayments = schoolFeeData.invoices.flatMap((invoice) => invoice.payments || []);
-  const allPayments = [...workspace.payments, ...invoicePayments];
+  const allPayments = workspace.payments;
   const payments = allPayments.filter((item) => item.date?.startsWith(month));
   const total = payments.reduce((sum, item) => sum + Number(item.principalAmount ?? item.amount ?? 0), 0);
   const savePricing = async (event) => {
@@ -4029,9 +4024,8 @@ function FinancePage({ workspace, user, onAdd, onSavePricing, onViewReceipt }) {
   return <>
     <PageHeading eyebrow="SCHOOL OPERATIONS" title="Finance" description="Review recorded payments and keep fee activity organized." actions={<PrimaryButton onClick={() => onAdd('payment')}>Record payment</PrimaryButton>} />
     {allPayments.some((payment) => payment.receiptNumber) && <Panel title="Payment receipts" className="table-panel"><div className="admin-payment-receipts">{allPayments.filter((payment) => payment.receiptNumber).slice().sort((first, second) => String(second.date || '').localeCompare(String(first.date || ''))).map((payment) => <div className="list-row" key={payment.id}><span className="list-icon green"><Coins size={16} /></span><span className="list-main"><strong>{payment.receiptNumber} · {payment.parentName || payment.payerName}</strong><small>{payment.studentName || 'Parent account'} · {payment.category} · {formattedDate(payment.date)} · {money(payment.amount, payment.currency || workspace.profile.currency)}</small></span><button className="text-link" type="button" onClick={() => onViewReceipt(payment)}>View / print</button></div>)}</div></Panel>}
-    <div className="metric-grid compact-metrics"><MetricCard label="Collected this month" value={money(total, workspace.profile.currency)} note={`${payments.length} recorded payments`} icon={Coins} tone="green" /><MetricCard label="Fee schedules" value={schoolFeeData.schedules.length} note="Class-specific fees" icon={ClipboardCheck} tone="blue" /><MetricCard label="Students" value={workspace.students.length} note="In your school register" icon={Users} tone="amber" /></div>
+    <div className="metric-grid compact-metrics"><MetricCard label="Collected this month" value={money(total, workspace.profile.currency)} note={`${payments.length} recorded payments`} icon={Coins} tone="green" /><MetricCard label="Students" value={workspace.students.length} note="In your school register" icon={Users} tone="amber" /></div>
     {user.role === 'admin' && <SchoolPaystackSetup workspace={workspace} user={user} />}
-    <SchoolFeeManagement workspace={workspace} user={user} onViewReceipt={onViewReceipt} onDataLoaded={(schedules, invoices) => setSchoolFeeData({ schedules, invoices })} />
     {user.role === 'admin' && <>
       <Panel title="Student access pricing" className="table-panel student-access-pricing"><form className="settings-form" onSubmit={savePricing}><div className="form-two"><label>School ID-card fee (NGN)<input name="idCardPrice" type="number" min="0" step="0.01" defaultValue={workspace.profile.idCardPrice ?? 0} required /></label><label>School fee per result (NGN)<input name="resultAccessPrice" type="number" min="0" step="0.01" defaultValue={workspace.profile.resultAccessPrice ?? 0} required /></label></div>{pricingError && <p className="form-alert" role="alert">{pricingError}</p>}<div className="settings-footer"><span>Set a school fee of zero to collect no school portion.</span><button className="button-primary" type="submit" disabled={pricingBusy}>{pricingBusy ? 'Saving…' : 'Save access prices'}</button></div></form></Panel>
     </>}
@@ -4770,7 +4764,6 @@ function PaymentReceiptDialog({ payment, workspace, onClose }) {
           {payment.className && <div><dt>Class</dt><dd>{payment.className}</dd></div>}
           <div><dt>Fee category</dt><dd>{payment.category}</dd></div>
           <div><dt>Payment method</dt><dd>{payment.method || 'Transfer'}</dd></div>
-          {Number(payment.principalAmount) > 0 && <div><dt>Applied to invoice</dt><dd>{money(payment.principalAmount, payment.currency || workspace.profile.currency)}</dd></div>}
           {Number(payment.platformFee) > 0 && <div><dt>Edu-Meet transaction fee</dt><dd>{money(payment.platformFee, payment.currency || workspace.profile.currency)}</dd></div>}
         </dl>
         <div className="payment-receipt-total"><span>Amount received</span><strong>{money(payment.amount, payment.currency || workspace.profile.currency)}</strong></div>
