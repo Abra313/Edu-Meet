@@ -3022,8 +3022,10 @@
         "npm:lucide-react@^1.62.0",
         "npm:react-dom@^19.1.0",
         "npm:react@^19.1.0",
+        "npm:read-excel-file@^9.3.32",
         "npm:vite-plugin-pwa@2",
-        "npm:vite@^6.3.5"
+        "npm:vite@^6.3.5",
+        "npm:write-excel-file@^4.1.23"
       ]
     }
   }

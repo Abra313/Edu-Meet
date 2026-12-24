@@ -1,5 +1,14 @@
 [functions.student-sign-in]
 verify_jwt = false
 
+[functions.student-access-payments]
+verify_jwt = false
+
+[functions.school-invoice-payments]
+verify_jwt = false
+
+[functions.school-paystack-setup]
+verify_jwt = false
+
 [functions.ai-companion]
 verify_jwt = true

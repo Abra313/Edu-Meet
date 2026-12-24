@@ -220,9 +220,42 @@ export async function loadSchoolContext(authUser) {
     email: authUser.email || profile?.email || fallbackUser.email,
   };
 
+  if (profile?.role === 'admin') {
+    const { data: studentProfiles, error: studentProfilesError } = await supabase
+      .from('profiles')
+      .select('id, admission_number, avatar_url')
+      .eq('school_id', schoolId)
+      .eq('role', 'student');
+    if (studentProfilesError) throw studentProfilesError;
+    const profilesById = new Map((studentProfiles || []).map((item) => [item.id, item]));
+    const profilesByAdmission = new Map((studentProfiles || [])
+      .filter((item) => item.admission_number)
+      .map((item) => [String(item.admission_number).toUpperCase(), item]));
+    workspace.students = workspace.students.map((student) => {
+      const studentProfile = profilesById.get(student.authUid || student.id)
+        || profilesByAdmission.get(String(student.admissionNumber || '').toUpperCase());
+      return studentProfile ? {
+        ...student,
+        authUid: student.authUid || studentProfile.id,
+        avatarUrl: studentProfile.avatar_url || student.avatarUrl || '',
+      } : student;
+    });
+  }
+
   let studentRecord = profile?.role === 'student'
     ? workspace.students.find((student) => student.admissionNumber?.toUpperCase() === profile?.admission_number?.toUpperCase())
     : null;
+  if (studentRecord) {
+    studentRecord = {
+      ...studentRecord,
+      authUid: authUser.id,
+      avatarUrl: profile.avatar_url || studentRecord.avatarUrl || '',
+    };
+    const admissionNumber = String(studentRecord.admissionNumber || '').toUpperCase();
+    workspace.students = workspace.students.map((student) => String(student.admissionNumber || '').toUpperCase() === admissionNumber
+      ? studentRecord
+      : student);
+  }
 
   if (profile?.role === 'parent') {
     const { data: parentWorkspace, error: parentWorkspaceError } = await supabase.rpc('get_my_parent_students');
@@ -373,6 +406,19 @@ export async function listSchoolNotifications() {
     .order('created_at', { ascending: false });
   if (error) throw error;
   return data || [];
+}
+
+export async function listParentPaymentReceipts() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('get_my_parent_payment_receipts');
+  if (error) {
+    if (error.code === 'PGRST202' || error.code === '42883') {
+      throw new Error('Parent payment receipts are not available yet. Apply the parent payment receipts database migration and reload the schema cache.');
+    }
+    throw new Error(error.message || 'Could not load parent payment receipts.');
+  }
+  if (!Array.isArray(data)) throw new Error('The parent payment receipts service returned an invalid response.');
+  return data;
 }
 
 export async function markSchoolNotificationRead(notificationId) {
@@ -663,6 +709,20 @@ export async function listStudentResults() {
   return data || [];
 }
 
+export async function countPendingStudentResults(schoolId) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+
+  const { count, error } = await supabase.from('student_results')
+    .select('id', { count: 'exact', head: true })
+    .eq('school_id', schoolId)
+    .eq('status', 'pending_approval');
+  if (error) {
+    throw new Error(`Could not count results awaiting approval${error.code ? ` (${error.code})` : ''}. ${error.message || 'Please try again.'}`);
+  }
+  return count || 0;
+}
+
 export async function getStudentReportClassAverage(studentId, term, session) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
 
@@ -726,6 +786,258 @@ export async function listStudentDemoAccess(user) {
     throw new Error(error.message || 'Could not load student access status.');
   }
   return { grants: Array.isArray(data) ? data : [], localOnly: false };
+}
+
+export async function listMyPaidAccessGrants() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('get_my_paid_access_grants');
+  if (error) throw new Error(error.message || 'Could not load paid student access.');
+  if (!Array.isArray(data)) throw new Error('The paid access service returned an invalid response.');
+  return data;
+}
+
+export async function listMyPublishedResultScopes() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('get_my_published_result_scopes');
+  if (error) throw new Error(error.message || 'Could not load released result periods.');
+  if (!Array.isArray(data)) throw new Error('The released result periods response was invalid.');
+  return data;
+}
+
+async function invokeStudentAccessPayment(body) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.functions.invoke('student-access-payments', { body });
+  if (error) {
+    const context = error.context;
+    if (context instanceof Response) {
+      const responseBody = await context.clone().json().catch(() => null);
+      throw new Error(responseBody?.error || responseBody?.message || `The payment request failed (HTTP ${context.status}).`);
+    }
+    throw new Error(error.message || 'Could not reach the Paystack payment service.');
+  }
+  if (data?.error) throw new Error(String(data.error));
+  if (!data || typeof data !== 'object') throw new Error('The payment service returned an invalid response.');
+  return data;
+}
+
+export async function initializeStudentAccessPayment(feature, studentAdmissionNumber, term, session) {
+  return invokeStudentAccessPayment({
+    action: 'initialize',
+    feature,
+    studentAdmissionNumber,
+    term,
+    session,
+  });
+}
+
+export async function verifyStudentAccessPayment(reference) {
+  return invokeStudentAccessPayment({ action: 'verify', reference });
+}
+
+async function invokeSchoolPaystackSetup(body) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.functions.invoke('school-paystack-setup', { body });
+  if (error) {
+    const context = error.context;
+    if (context instanceof Response) {
+      const responseBody = await context.clone().json().catch(() => null);
+      throw new Error(responseBody?.error || responseBody?.message || `The Paystack setup request failed (HTTP ${context.status}).`);
+    }
+    throw new Error(error.message || 'Could not reach the Paystack setup service.');
+  }
+  if (data?.error) throw new Error(String(data.error));
+  if (!data || typeof data !== 'object') throw new Error('The Paystack setup service returned an invalid response.');
+  return data;
+}
+
+export async function listSchoolPaystackBanks() {
+  const data = await invokeSchoolPaystackSetup({ action: 'banks' });
+  if (!Array.isArray(data.banks)) throw new Error('The Paystack service returned an invalid bank list.');
+  return data.banks.filter((bank) => bank && typeof bank.name === 'string' && typeof bank.code === 'string');
+}
+
+export async function verifySchoolPaystackBankAccount(bankCode, accountNumber) {
+  const data = await invokeSchoolPaystackSetup({ action: 'verify', bankCode, accountNumber });
+  if (typeof data.accountName !== 'string' || typeof data.bankName !== 'string') {
+    throw new Error('The Paystack service could not verify this bank account.');
+  }
+  return data;
+}
+
+export async function createSchoolPaystackSubaccount(bankCode, accountNumber) {
+  const data = await invokeSchoolPaystackSetup({ action: 'create', bankCode, accountNumber });
+  if (typeof data.subaccountCode !== 'string' || !/^ACCT_[A-Za-z0-9]+$/.test(data.subaccountCode)) {
+    throw new Error('The Paystack service did not return a valid school subaccount code.');
+  }
+  return data;
+}
+
+export async function getSchoolPaystackAccount(schoolId) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+  const { data, error } = await supabase
+    .from('school_paystack_accounts')
+    .select('school_id,subaccount_code,status,settlement_bank_name,account_name,account_number_last4,updated_at')
+    .eq('school_id', schoolId)
+    .maybeSingle();
+  if (error) throw new Error(error.message || 'Could not load the school Paystack account.');
+  return data;
+}
+
+export function subscribeToSchoolFinanceUpdates({ schoolId, parentId, onChange, onStatus }) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+  const ownershipFilter = parentId ? `parent_id=eq.${parentId}` : `school_id=eq.${schoolId}`;
+  let channel = supabase.channel(`school-fees-${schoolId}-${parentId || 'admin'}`)
+    .on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'school_fee_invoices',
+      filter: ownershipFilter,
+    }, onChange)
+    .on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'school_fee_invoice_items',
+      filter: `school_id=eq.${schoolId}`,
+    }, onChange)
+    .on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'school_fee_invoice_payments',
+      filter: ownershipFilter,
+    }, onChange);
+  if (!parentId) {
+    channel = channel
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'school_fee_schedules',
+        filter: `school_id=eq.${schoolId}`,
+      }, onChange)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'school_paystack_accounts',
+        filter: `school_id=eq.${schoolId}`,
+      }, onChange);
+  }
+  channel.subscribe((status) => onStatus?.(status));
+  return () => { void supabase.removeChannel(channel); };
+}
+
+export function subscribeToSchoolPaystackAccount(schoolId, onChange, onStatus) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+  const channel = supabase
+    .channel(`school-paystack-account-${schoolId}`)
+    .on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'school_paystack_accounts',
+      filter: `school_id=eq.${schoolId}`,
+    }, onChange)
+    .subscribe((status) => onStatus?.(status));
+  return () => { void supabase.removeChannel(channel); };
+}
+
+export async function listSchoolFeeSchedules() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase
+    .from('school_fee_schedules')
+    .select('id,fee_name,class_name,session,term,amount,created_at')
+    .order('session', { ascending: false })
+    .order('term')
+    .order('fee_name');
+  if (error) throw new Error(error.message || 'Could not load school fee schedules.');
+  return data || [];
+}
+
+export async function createSchoolFeeSchedule(schedule) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schedule.schoolId);
+  const { error } = await supabase.from('school_fee_schedules').insert({
+    school_id: schedule.schoolId,
+    fee_name: schedule.feeName,
+    class_name: schedule.className,
+    session: schedule.session,
+    term: schedule.term,
+    amount: schedule.amount,
+    created_by: schedule.createdBy,
+  });
+  if (error) {
+    if (error.code === '23505') {
+      throw new Error('A fee with this name is already set for that class, term, and session.');
+    }
+    throw new Error(error.message || 'Could not save the school fee.');
+  }
+}
+
+export async function deleteSchoolFeeSchedule(scheduleId) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { error } = await supabase.from('school_fee_schedules').delete().eq('id', scheduleId);
+  if (error) throw new Error(error.message || 'Could not remove the school fee.');
+}
+
+export async function generateSchoolFeeInvoice(parentId, session, term) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('generate_school_fee_invoice', {
+    target_parent_id: parentId,
+    target_session: session,
+    target_term: term,
+  });
+  if (error) {
+    if (/No configured fees apply/i.test(error.message || '')) {
+      throw new Error("No fee schedule matches the selected parent's active linked students. Add fees for their classes using the same term and session, and confirm the students are linked to this parent.");
+    }
+    throw new Error(error.message || 'Could not create the parent invoice.');
+  }
+  if (typeof data !== 'string') throw new Error('The invoice service returned an invalid invoice.');
+  return data;
+}
+
+export async function listSchoolFeeInvoices() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('list_school_fee_invoices');
+  if (error) throw new Error(error.message || 'Could not load school fee invoices.');
+  if (!Array.isArray(data)) throw new Error('The invoice service returned an invalid response.');
+  return data;
+}
+
+export async function recordSchoolFeeInvoicePayment(invoiceId, amount, method) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('record_school_fee_invoice_payment', {
+    target_invoice_id: invoiceId,
+    target_amount: amount,
+    target_method: method,
+  });
+  if (error) throw new Error(error.message || 'Could not record the invoice payment.');
+  if (typeof data !== 'string') throw new Error('The payment service did not return a receipt number.');
+  return data;
+}
+
+async function invokeSchoolInvoicePayment(body) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.functions.invoke('school-invoice-payments', { body });
+  if (error) {
+    const context = error.context;
+    if (context instanceof Response) {
+      const responseBody = await context.clone().json().catch(() => null);
+      throw new Error(responseBody?.error || responseBody?.message || `The payment request failed (HTTP ${context.status}).`);
+    }
+    throw new Error(error.message || 'Could not reach the school invoice payment service.');
+  }
+  if (data?.error) throw new Error(String(data.error));
+  if (!data || typeof data !== 'object') throw new Error('The invoice payment service returned an invalid response.');
+  return data;
+}
+
+export async function initializeSchoolFeeInvoicePayment(invoiceId, amount) {
+  return invokeSchoolInvoicePayment({ action: 'initialize', invoiceId, amount });
+}
+
+export async function verifySchoolFeeInvoicePayment(reference) {
+  return invokeSchoolInvoicePayment({ action: 'verify', reference });
 }
 
 export async function recordParentStudentIdCardView(studentAdmissionNumber) {

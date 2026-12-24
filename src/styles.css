@@ -1072,7 +1072,7 @@ tbody tr:hover td { background: #FAFCFE; }
 .principal-remarks textarea { width: 100%; padding: 8px; border: 1px solid #DCE5EE; border-radius: 4px; color: var(--ink); resize: vertical; font-size: 11px; }
 .class-results-broadsheet { overflow: hidden; border: 1px solid #9FC0ED; border-radius: 7px; color: #17345F; background: #fff; }
 .class-results-broadsheet { position: relative; isolation: isolate; }
-.broadsheet-authentic-watermark { position: absolute; z-index: 0; left: 50%; top: 50%; width: 70%; transform: translate(-50%, -50%) rotate(-28deg); color: rgba(23, 77, 145, .065); font-family: Georgia, 'Times New Roman', serif; font-size: clamp(28px, 5vw, 72px); font-weight: 900; letter-spacing: 4px; text-align: center; text-transform: uppercase; pointer-events: none; white-space: nowrap; }
+.broadsheet-authentic-watermark { position: absolute; z-index: 0; left: 50%; top: 50%; width: min(42%, 320px); max-height: 55%; transform: translate(-50%, -50%) rotate(-24deg); object-fit: contain; opacity: .09; filter: grayscale(1); pointer-events: none; }
 .broadsheet-authentic-stamp { position: absolute; z-index: 4; right: 18px; bottom: 38px; width: 94px; height: 94px; display: grid; place-items: center; align-content: center; gap: 2px; border: 3px double rgba(182, 50, 50, .78); border-radius: 50%; color: rgba(182, 50, 50, .82); background: rgba(255,255,255,.72); transform: rotate(-8deg); text-align: center; pointer-events: none; }
 .broadsheet-authentic-stamp strong { font-size: 12px; letter-spacing: 1.5px; }
 .broadsheet-authentic-stamp span { max-width: 74px; overflow: hidden; font-size: 7px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1117,7 +1117,7 @@ tbody tr:hover td { background: #FAFCFE; }
 .report-design-settings > p { margin: -4px 0 0; color: var(--muted); font-size: 10px; }
 .report-design-settings input[type='color'] { min-height: 38px; padding: 4px; }
 .report-card-print { --report-card-accent: #0752A0; position: relative; isolation: isolate; display: grid; gap: 15px; padding: 23px; border: 2px solid var(--report-card-accent); border-radius: 10px; color: #142D54; background: #fff; }
-.report-authentic-watermark { position: absolute; z-index: 0; left: 50%; top: 52%; width: 82%; transform: translate(-50%, -50%) rotate(-28deg); color: rgba(7, 82, 160, .055); font-family: Georgia, 'Times New Roman', serif; font-size: clamp(34px, 6vw, 82px); font-weight: 900; letter-spacing: 5px; text-align: center; text-transform: uppercase; pointer-events: none; white-space: nowrap; }
+.report-authentic-watermark { position: absolute; z-index: 0; left: 50%; top: 52%; width: min(48%, 300px); max-height: 55%; transform: translate(-50%, -50%) rotate(-24deg); object-fit: contain; opacity: .09; filter: grayscale(1); pointer-events: none; }
 .report-authentic-stamp { position: absolute; z-index: 4; right: 28px; bottom: 74px; width: 106px; height: 106px; display: grid; place-items: center; align-content: center; gap: 3px; border: 3px double rgba(182, 50, 50, .78); border-radius: 50%; color: rgba(182, 50, 50, .82); background: rgba(255,255,255,.72); transform: rotate(-8deg); text-align: center; pointer-events: none; }
 .report-authentic-stamp strong { font-size: 13px; letter-spacing: 1.5px; }
 .report-authentic-stamp span { max-width: 82px; overflow: hidden; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1182,7 +1182,7 @@ tbody tr:hover td { background: #FAFCFE; }
   .scheme-document-meta > span { width: 100%; flex-basis: 100%; }
   .scheme-document-meta .button-secondary,
   .scheme-document-meta .button-primary { flex: 1; justify-content: center; }
-  .scheme-pdf-viewer { height: 65vh; }
+  .scheme-pdf-viewer { height: min(72svh, 760px); min-height: 440px; }
 }
 .notification-item.notification-read { opacity: .76; }
 .notification-content { min-width: 0; }
@@ -1237,10 +1237,12 @@ tbody tr:hover td { background: #FAFCFE; }
 @page timetable { size: A4 landscape; margin: 10mm; }
 @page reportcard { size: A4 portrait; margin: 12mm; }
 @page broadsheet { size: A4 landscape; margin: 8mm; }
+@page paymentreceipt { size: A4 portrait; margin: 16mm; }
 @media print {
   body.print-timetable { page: timetable; }
   body.print-report-card { page: reportcard; }
   body.print-class-results-broadsheet { page: broadsheet; }
+  body.print-payment-receipt { page: paymentreceipt; }
   body.print-timetable * { visibility: hidden !important; }
   body.print-timetable .timetable-sheet-panel,
   body.print-timetable .timetable-sheet-panel * { visibility: visible !important; }
@@ -1264,6 +1266,86 @@ tbody tr:hover td { background: #FAFCFE; }
   body.print-class-results-broadsheet .broadsheet-table col { width: auto !important; }
   body.print-class-results-broadsheet .broadsheet-table th,
   body.print-class-results-broadsheet .broadsheet-table td { padding: 3px 2px; font-size: 7px; overflow-wrap: anywhere; }
+  body.print-payment-receipt * { visibility: hidden !important; }
+  body.print-payment-receipt .payment-receipt-backdrop,
+  body.print-payment-receipt .payment-receipt-backdrop * { visibility: visible !important; }
+  body.print-payment-receipt .payment-receipt-backdrop { position: absolute; inset: 0; display: block; padding: 0; background: #fff; animation: none; }
+  body.print-payment-receipt .payment-receipt-dialog { position: absolute; inset: 0; width: 100%; max-height: none; display: block; overflow: visible; padding: 0; border: 0; border-radius: 0; box-shadow: none; }
+  body.print-payment-receipt .payment-receipt-dialog-header,
+  body.print-payment-receipt .payment-receipt-actions { display: none !important; }
+  body.print-payment-receipt .payment-receipt-print { width: 100%; padding: 0; border: 0; box-shadow: none; }
+}
+
+.parent-receipt-list { display: grid; }
+.parent-receipt-row { min-height: 62px; display: flex; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid #EDF1F5; }
+.parent-receipt-row:first-child { border-top: 0; }
+.parent-receipt-amount { color: var(--ink); font-size: 12px; white-space: nowrap; }
+.admin-payment-receipts { display: grid; }
+.parent-invoice-list, .school-fee-invoice-list { display: grid; gap: 12px; }
+.parent-invoice-card, .school-fee-invoice-row { display: grid; gap: 12px; padding: 14px; border: 1px solid #E3EAF1; border-radius: 6px; background: #fff; }
+.parent-invoice-header, .school-fee-invoice-row > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.parent-invoice-header > div, .school-fee-invoice-row > header > span:first-child { display: grid; gap: 4px; min-width: 0; }
+.parent-invoice-header strong, .school-fee-invoice-row > header strong { color: var(--ink); font-size: 12px; }
+.parent-invoice-header small, .school-fee-invoice-row > header small { color: var(--muted); font-size: 10px; }
+.parent-invoice-items, .school-fee-invoice-items { display: grid; gap: 7px; }
+.parent-invoice-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid #EDF1F5; }
+.parent-invoice-item > span { min-width: 0; display: grid; gap: 3px; }
+.parent-invoice-item strong { color: var(--ink); font-size: 11px; }
+.parent-invoice-item small, .school-fee-invoice-items { color: var(--muted); font-size: 10px; }
+.parent-invoice-totals, .school-fee-invoice-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px 0; border-top: 1px solid #E5EBF1; border-bottom: 1px solid #E5EBF1; }
+.parent-invoice-totals span, .school-fee-invoice-summary span { display: grid; gap: 4px; color: var(--muted); font-size: 10px; }
+.parent-invoice-totals strong, .school-fee-invoice-summary strong { color: var(--ink); font-size: 12px; }
+.parent-invoice-payments { display: grid; gap: 6px; }
+.parent-invoice-payment { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 10px; }
+.parent-invoice-payment > strong { color: var(--ink); }
+.parent-invoice-payment .text-link { margin-left: auto; }
+.parent-invoice-pay-form { display: grid; grid-template-columns: minmax(120px, 1fr) auto; align-items: end; gap: 8px; }
+.parent-invoice-pay-form label, .school-fee-schedule-period label { display: grid; gap: 5px; color: #52677D; font-size: 10px; font-weight: 700; }
+.parent-invoice-pay-form small { grid-column: 1 / -1; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.parent-invoice-checkout { width: fit-content; text-decoration: none; }
+.school-fee-schedule-list { display: grid; gap: 6px; margin-top: 18px; }
+.school-fee-schedule-period { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.school-fee-schedule-period input { width: 100%; min-height: 36px; padding: 7px 9px; border: 1px solid #DCE5EE; border-radius: 4px; color: var(--ink); background: #fff; font-size: 11px; }
+.form-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.school-fee-invoice-items span { padding-top: 5px; border-top: 1px solid #EDF1F5; }
+.school-fee-invoice-row > .button-secondary { justify-self: start; }
+.invoice-payment-modal .modal-form > p { margin: 0; color: var(--ink); font-size: 12px; line-height: 1.6; }
+.invoice-payment-modal .modal-form > small { color: var(--muted); font-size: 10px; }
+.payment-receipt-dialog { width: min(100%, 560px); max-height: 92vh; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; padding: 22px; border: 1px solid #E1E9F0; border-radius: 7px; background: #fff; box-shadow: 0 24px 80px rgba(5,23,45,.28); }
+.payment-receipt-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.payment-receipt-dialog-header h2 { margin: 6px 0 0; color: var(--ink); font-family: 'Manrope', sans-serif; font-size: 18px; }
+.payment-receipt-print { position: relative; isolation: isolate; padding: 24px; border: 1px solid #DCE5EE; border-radius: 6px; background: #fff; color: #18314C; }
+.payment-receipt-watermark { position: absolute; z-index: 0; left: 50%; top: 52%; width: min(48%, 280px); max-height: 55%; transform: translate(-50%, -50%) rotate(-24deg); object-fit: contain; opacity: .09; filter: grayscale(1); pointer-events: none; }
+.payment-receipt-print > *:not(.payment-receipt-watermark) { position: relative; z-index: 1; }
+.payment-receipt-brand { display: flex; align-items: center; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid #E5EBF1; }
+.payment-receipt-brand img { width: 48px; height: 48px; object-fit: contain; }
+.payment-receipt-brand div { display: grid; gap: 4px; }
+.payment-receipt-brand strong { color: #102F60; font-family: 'Manrope', sans-serif; font-size: 16px; }
+.payment-receipt-brand small { color: #657A90; font-size: 10px; }
+.payment-receipt-title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 18px 0; }
+.payment-receipt-title-row > div { display: grid; gap: 5px; }
+.payment-receipt-title-row > div > span { color: #657A90; font-size: 9px; font-weight: 800; letter-spacing: 1px; }
+.payment-receipt-title-row > div > strong { color: #102F60; font-size: 14px; }
+.payment-receipt-details { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; margin: 0; padding: 18px 0; border-top: 1px solid #E5EBF1; }
+.payment-receipt-details > div { min-width: 0; }
+.payment-receipt-details dt { margin-bottom: 4px; color: #657A90; font-size: 10px; }
+.payment-receipt-details dd { overflow-wrap: anywhere; margin: 0; color: #18314C; font-size: 12px; font-weight: 700; }
+.payment-receipt-total { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 0; border-top: 1px solid #E5EBF1; }
+.payment-receipt-total span { color: #657A90; font-size: 11px; font-weight: 700; }
+.payment-receipt-total strong { color: #102F60; font-family: 'Manrope', sans-serif; font-size: 20px; }
+.payment-receipt-footer { padding-top: 12px; border-top: 1px solid #E5EBF1; color: #657A90; font-size: 10px; }
+.payment-receipt-actions { display: flex; justify-content: flex-end; gap: 8px; }
+@media (max-width: 640px) {
+  .parent-receipt-row { align-items: flex-start; flex-wrap: wrap; }
+  .parent-receipt-amount { margin-left: 42px; }
+  .parent-receipt-row .text-link { margin-left: auto; }
+  .parent-invoice-totals, .school-fee-invoice-summary { grid-template-columns: 1fr; }
+  .parent-invoice-payments, .parent-invoice-payment { align-items: flex-start; flex-wrap: wrap; }
+  .parent-invoice-pay-form, .school-fee-schedule-period, .form-three { grid-template-columns: 1fr; }
+  .parent-invoice-pay-form .button-primary { width: 100%; }
+  .payment-receipt-dialog { gap: 12px; padding: 16px; }
+  .payment-receipt-print { padding: 17px; }
+  .payment-receipt-details { gap: 12px; }
 }
 
 .app-shell { font-size: 15px; }

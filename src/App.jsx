@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import LandingPage from './LandingPage.jsx';
 import { supabase, supabaseConfigured } from './lib/supabase.js';
-import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, markSchoolNotificationRead, generateStudentLoginCredentials, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listStudentDemoAccess, unlockStudentDemoAccess, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, deleteInactivePlatformSchool, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
+import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, listParentPaymentReceipts, markSchoolNotificationRead, generateStudentLoginCredentials, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, countPendingStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listMyPaidAccessGrants, listMyPublishedResultScopes, initializeStudentAccessPayment, verifyStudentAccessPayment, listSchoolFeeSchedules, createSchoolFeeSchedule, deleteSchoolFeeSchedule, generateSchoolFeeInvoice, listSchoolFeeInvoices, recordSchoolFeeInvoicePayment, initializeSchoolFeeInvoicePayment, verifySchoolFeeInvoicePayment, listSchoolPaystackBanks, verifySchoolPaystackBankAccount, createSchoolPaystackSubaccount, getSchoolPaystackAccount, subscribeToSchoolFinanceUpdates, subscribeToSchoolPaystackAccount, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, deleteInactivePlatformSchool, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
 import { clearPendingWorkspaceSync, deletePendingSyncOperation, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
 import { getBrowserInstallPrompt } from './lib/pwa.js';
 import { readFileAsDataUrl, removeSignatureBackground } from './lib/signatureImage.js';
@@ -25,11 +25,51 @@ const CLASS_LEVELS = {
   'Senior Secondary': ['Senior Secondary 1', 'Senior Secondary 2', 'Senior Secondary 3'],
 };
 const COMMON_SUBJECTS = [
-  'Agricultural Science', 'Basic Science', 'Basic Technology', 'Biology', 'Business Studies',
-  'Chemistry', 'Civic Education', 'Computer Studies', 'Creative Arts', 'Economics',
-  'English Language', 'French', 'Geography', 'Government', 'History', 'Home Economics',
-  'Mathematics', 'Physical and Health Education', 'Physics', 'Religious Studies',
-  'Social Studies', 'Literature in English',
+  'English Studies',
+  'English Language',
+  'Mathematics',
+  'General Mathematics',
+  'Nigerian Languages (Yoruba, Igbo, Hausa)',
+  'Basic Science',
+  'Basic Science and Technology',
+  'Intermediate Science',
+  'Physical and Health Education (PHE)',
+  'Christian Religious Studies (CRS)',
+  'Islamic Studies',
+  'Nigerian History',
+  'Social and Citizenship Studies',
+  'Citizenship and Heritage Studies',
+  'Cultural and Creative Arts (CCA)',
+  'Music',
+  'French',
+  'Arabic Language',
+  'Basic Digital Literacy',
+  'Digital Technologies',
+  'Coding',
+  'Business Studies',
+  'Pre-vocational Studies',
+  'Biology',
+  'Chemistry',
+  'Physics',
+  'Agriculture',
+  'Further Mathematics',
+  'Foods and Nutrition',
+  'Geography',
+  'Technical Drawing',
+  'Government',
+  'Visual Arts',
+  'Literature in English',
+  'Catering Craft',
+  'Accounting',
+  'Commerce',
+  'Marketing',
+  'Economics',
+  'Solar Photovoltaic Installation and Maintenance',
+  'Fashion Design and Garment Making',
+  'Livestock Farming',
+  'Beauty and Cosmetology',
+  'Computer Hardware and GSM Repairs',
+  'Horticulture and Crop Production',
 ];
 const WEEK_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const TIMETABLE_PERIOD_TYPES = ['Lesson', 'Assembly', 'Break', 'Short break', 'Reading period', 'Closing time', 'Extra-curricular subject', 'School activity', 'Other'];
@@ -300,14 +340,16 @@ function App() {
   const [modal, setModal] = useState('');
   const [timetableModalDay, setTimetableModalDay] = useState('Monday');
   const [generatedIdCard, setGeneratedIdCard] = useState(null);
+  const [selectedPaymentReceipt, setSelectedPaymentReceipt] = useState(null);
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState('');
   const [notificationStates, setNotificationStates] = useState({});
   const [notificationBusy, setNotificationBusy] = useState({});
-  const [studentDemoGrants, setStudentDemoGrants] = useState([]);
-  const [studentDemoLocalOnly, setStudentDemoLocalOnly] = useState(false);
-  const [studentDemoLoading, setStudentDemoLoading] = useState(false);
-  const [studentDemoBusy, setStudentDemoBusy] = useState('');
+  const [pendingResultCount, setPendingResultCount] = useState(0);
+  const [paidAccessGrants, setPaidAccessGrants] = useState([]);
+  const [accessStatusLoading, setAccessStatusLoading] = useState(false);
+  const [accessPaymentBusy, setAccessPaymentBusy] = useState('');
+  const [invoiceRefreshToken, setInvoiceRefreshToken] = useState(0);
   const [onlineState, setOnlineState] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [publicSchool, setPublicSchool] = useState(null);
@@ -401,27 +443,148 @@ function App() {
   }, [user?.uid, user?.schoolId]);
 
   useEffect(() => {
-    if (!user || user.role !== 'student') {
-      setStudentDemoGrants([]);
-      setStudentDemoLocalOnly(false);
-      setStudentDemoLoading(false);
+    if (!user || user.role !== 'admin') {
+      setPendingResultCount(0);
+      return undefined;
+    }
+    if (!onlineState || !supabaseConfigured || !isUuid(user.schoolId)) return undefined;
+
+    let active = true;
+    let requestInFlight = false;
+    const refreshPendingResults = () => {
+      if (requestInFlight) return;
+      requestInFlight = true;
+      countPendingStudentResults(user.schoolId)
+        .then((count) => { if (active) setPendingResultCount(count); })
+        .catch((error) => {
+          if (active) setNotice(`Could not load results awaiting approval. ${error instanceof Error ? error.message : 'Please try again.'}`);
+        })
+        .finally(() => { requestInFlight = false; });
+    };
+    refreshPendingResults();
+    const interval = window.setInterval(refreshPendingResults, 30000);
+    window.addEventListener('focus', refreshPendingResults);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshPendingResults);
+    };
+  }, [user?.uid, user?.role, user?.schoolId, onlineState]);
+
+  useEffect(() => {
+    if (!user || user.role !== 'parent' || !onlineState || !supabaseConfigured || !isUuid(user.schoolId)) return undefined;
+
+    let active = true;
+    let requestInFlight = false;
+    let hasShownLoadError = false;
+    const refreshParentReceipts = () => {
+      if (requestInFlight) return;
+      requestInFlight = true;
+      listParentPaymentReceipts()
+        .then((payments) => {
+          if (active) {
+            setWorkspace((current) => ({ ...current, payments }));
+            hasShownLoadError = false;
+          }
+        })
+        .catch((error) => {
+          if (active && !hasShownLoadError) {
+            setNotice(`Could not load payment receipts. ${error instanceof Error ? error.message : 'Please try again.'}`);
+            hasShownLoadError = true;
+          }
+        })
+        .finally(() => { requestInFlight = false; });
+    };
+    refreshParentReceipts();
+    const interval = window.setInterval(refreshParentReceipts, 30000);
+    window.addEventListener('focus', refreshParentReceipts);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshParentReceipts);
+    };
+  }, [user?.uid, user?.role, user?.schoolId, onlineState]);
+
+  useEffect(() => {
+    if (!user || !['student', 'parent'].includes(user.role)) {
+      setPaidAccessGrants([]);
+      setAccessStatusLoading(false);
       return undefined;
     }
     let active = true;
-    setStudentDemoLoading(true);
-    listStudentDemoAccess(user)
-      .then(({ grants, localOnly }) => {
-        if (active) {
-          setStudentDemoGrants(grants);
-          setStudentDemoLocalOnly(localOnly);
+    setAccessStatusLoading(true);
+    listMyPaidAccessGrants()
+      .then((grants) => {
+        if (active) setPaidAccessGrants(grants);
+      })
+      .catch((error) => {
+        if (active) setNotice(`Could not load paid student access. ${error instanceof Error ? error.message : 'Please try again.'}`);
+      })
+      .finally(() => { if (active) setAccessStatusLoading(false); });
+    return () => { active = false; };
+  }, [user?.uid, user?.schoolId, user?.role]);
+
+  useEffect(() => {
+    if (!user || !['parent', 'student'].includes(user.role)) return undefined;
+    const search = new URLSearchParams(window.location.search);
+    const reference = search.get('reference') || search.get('trxref');
+    if (!reference || search.get('access_payment') !== '1') return undefined;
+    if (search.get('page') === 'results') setActivePage('results');
+    search.delete('reference');
+    search.delete('trxref');
+    search.delete('access_payment');
+    search.delete('page');
+    const nextQuery = search.toString();
+    window.history.replaceState({}, document.title, `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`);
+
+    let active = true;
+    verifyStudentAccessPayment(reference)
+      .then(async (result) => {
+        if (!active) return;
+        if (!result.paid) {
+          setNotice('Paystack has not confirmed the payment. No access was granted.');
+          return;
+        }
+        setPaidAccessGrants(await listMyPaidAccessGrants());
+        setNotice('Payment confirmed. Student access is now available.');
+      })
+      .catch((error) => {
+        if (active) setNotice(`Could not verify the Paystack payment. ${error instanceof Error ? error.message : 'Please try again.'}`);
+      });
+    return () => { active = false; };
+  }, [user?.uid, user?.role]);
+
+  useEffect(() => {
+    if (!user || user.role !== 'parent') return undefined;
+    const search = new URLSearchParams(window.location.search);
+    const reference = search.get('reference') || search.get('trxref');
+    if (!reference || search.get('invoice_payment') !== '1') return undefined;
+    setActivePage('home');
+    search.delete('reference');
+    search.delete('trxref');
+    search.delete('invoice_payment');
+    search.delete('page');
+    const nextQuery = search.toString();
+    window.history.replaceState({}, document.title, `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`);
+
+    let active = true;
+    verifySchoolFeeInvoicePayment(reference)
+      .then((result) => {
+        if (!active) return;
+        setInvoiceRefreshToken((current) => current + 1);
+        if (result.paid) {
+          setNotice(`Invoice payment confirmed. Receipt ${result.receiptNumber || ''} is now available.`);
+        } else if (result.overpaid) {
+          setNotice('The payment succeeded, but the invoice balance changed while checkout was open. Contact the school administrator to resolve the extra payment.');
+        } else {
+          setNotice('Paystack has not confirmed this invoice payment yet. The invoice balance was not changed.');
         }
       })
       .catch((error) => {
-        if (active) setNotice(`Could not load student access status. ${error instanceof Error ? error.message : 'Please try again.'}`);
-      })
-      .finally(() => { if (active) setStudentDemoLoading(false); });
+        if (active) setNotice(`Could not verify the invoice payment. ${error instanceof Error ? error.message : 'Please try again.'}`);
+      });
     return () => { active = false; };
-  }, [user?.uid, user?.schoolId, user?.role]);
+  }, [user?.uid, user?.role]);
 
   useEffect(() => {
     const updateConnection = () => setOnlineState(navigator.onLine);
@@ -790,51 +953,42 @@ function App() {
         && (item.id !== 'results' || teacherType === 'class'));
     }
     if (user.role === 'student') return NAVIGATION.filter((item) => ['home', 'ai-companion', 'calendar', 'schedule', 'scheme', 'results', 'attendance', 'cbt', 'updates', 'settings'].includes(item.id));
-    return NAVIGATION.filter((item) => ['home', 'calendar', 'scheme', 'results', 'updates', 'attendance', 'settings'].includes(item.id));
+    return NAVIGATION.filter((item) => ['home', 'calendar', 'results', 'updates', 'attendance', 'settings'].includes(item.id));
   }, [user]);
 
   const navigate = (page) => {
+    if (page === 'scheme' && user?.role === 'parent') page = 'home';
     setActivePage(page);
     setMobileNavOpen(false);
     setQuery('');
   };
 
-  const requestDemoAccess = async (feature, targetTerm = workspace.profile.term, targetSession = workspace.profile.session, targetStudentAdmission = '') => {
-    if (studentDemoBusy) return false;
-    const configuredPrice = feature === 'id_card'
-      ? Number(workspace.profile.idCardPrice || 0)
-      : Number(workspace.profile.resultAccessPrice || 0);
-    if (!Number.isFinite(configuredPrice) || configuredPrice < 0) {
-      setNotice('The school has an invalid access price. Please contact the administrator.');
+  const requestAccessPayment = async (feature, targetTerm, targetSession, targetStudentAdmission) => {
+    if (accessPaymentBusy) return false;
+    if (user.role !== 'parent') {
+      setNotice('Ask your parent or guardian to pay for access to this student feature.');
       return false;
     }
-    if (configuredPrice === 0) return true;
-    const scopeKey = feature === 'id_card'
-      ? (user.role === 'parent' && targetStudentAdmission ? `admission:${targetStudentAdmission.toUpperCase()}` : 'student')
-      : resultAccessScopeKey(targetTerm, targetSession);
-    setStudentDemoBusy(feature);
+    if (!targetStudentAdmission) {
+      setNotice('Choose a linked student before starting the payment.');
+      return false;
+    }
+    setAccessPaymentBusy(feature);
     try {
-      const { grant, localOnly } = await unlockStudentDemoAccess(
-        user,
-        feature,
-        targetTerm,
-        targetSession,
-        configuredPrice,
-        workspace.profile.currency,
-        targetStudentAdmission,
-      );
-      setStudentDemoGrants((current) => [
-        ...current.filter((item) => !(item.feature === feature && item.scope_key === scopeKey)),
-        grant,
-      ]);
-      if (localOnly) setStudentDemoLocalOnly(true);
-      setNotice('Demo access unlocked. No real payment was processed.');
+      const result = await initializeStudentAccessPayment(feature, targetStudentAdmission, targetTerm, targetSession);
+      if (result.alreadyPaid) {
+        setPaidAccessGrants(await listMyPaidAccessGrants());
+        setNotice('This access has already been paid for.');
+        return true;
+      }
+      if (!result.authorizationUrl) throw new Error('Paystack did not return a checkout link.');
+      window.location.assign(result.authorizationUrl);
       return true;
     } catch (error) {
-      setNotice(`Could not unlock demo access. ${error instanceof Error ? error.message : 'Please try again.'}`);
+      setNotice(`Could not start the Paystack payment. ${error instanceof Error ? error.message : 'Please try again.'}`);
       return false;
     } finally {
-      setStudentDemoBusy('');
+      setAccessPaymentBusy('');
     }
   };
 
@@ -894,6 +1048,7 @@ function App() {
     const updated = { ...workspace };
     const now = todayKey();
     let idCard = null;
+    let paymentReceipt = null;
     if (kind === 'student') {
       if (!values.name.trim()) throw new Error('Student full name is required.');
       if (!values.className) throw new Error('Assign the student to a class and arm.');
@@ -1008,8 +1163,39 @@ function App() {
       announcement.audience = audienceDescription(announcement, workspace);
       updated.announcements = [announcement, ...workspace.announcements];
     } else if (kind === 'payment') {
-      if (!values.payerName.trim() || !values.category.trim() || Number(values.amount) <= 0) throw new Error('Enter a payer, fee category, and amount greater than zero.');
-      updated.payments = [{ id, payerName: values.payerName.trim(), studentAdmissionNumber: String(values.studentAdmissionNumber || '').trim().toUpperCase(), category: values.category.trim(), amount: Number(values.amount), method: values.method || 'Transfer', date: now, status: 'Recorded' }, ...workspace.payments];
+      const parent = workspace.staff.find((item) => item.role === 'parent'
+        && String(item.authUid || item.id || '') === String(values.parentAuthUid || ''));
+      const linkedAdmissions = Array.isArray(parent?.studentAdmissionNumbers)
+        ? parent.studentAdmissionNumbers
+        : parent?.studentAdmissionNumber ? [parent.studentAdmissionNumber] : [];
+      const linkedStudents = workspace.students.filter((student) => linkedAdmissions.some((admission) => (
+        String(admission || '').trim().toUpperCase() === String(student.admissionNumber || '').trim().toUpperCase()
+      )));
+      const amount = Number(values.amount);
+      if (!parent) throw new Error('Select a parent account so the receipt can appear on their dashboard.');
+      if (!values.category.trim() || !Number.isFinite(amount) || amount <= 0) {
+        throw new Error('Enter a fee category and an amount greater than zero.');
+      }
+      const studentAdmissionNumber = String(linkedAdmissions[0] || '').trim().toUpperCase();
+      paymentReceipt = {
+        id,
+        receiptNumber: `EM-${now.replace(/-/g, '')}-${id.slice(-6).toUpperCase()}`,
+        payerName: values.payerName?.trim() || parent.name,
+        parentName: parent.name,
+        parentAuthUid: String(parent.authUid || parent.id),
+        studentAdmissionNumber,
+        studentAdmissionNumbers: linkedAdmissions,
+        studentName: linkedStudents.map((student) => student.name).join(', '),
+        className: linkedStudents.length === 1 ? linkedStudents[0].className || '' : '',
+        category: values.category.trim(),
+        amount,
+        currency: workspace.profile.currency || 'NGN',
+        method: values.method || 'Transfer',
+        date: now,
+        status: 'Recorded',
+        recordedBy: user.name,
+      };
+      updated.payments = [paymentReceipt, ...workspace.payments];
     } else if (kind === 'event') {
       if (!values.title.trim() || !values.date) throw new Error('Event or deadline and date are required.');
       let flyerUrl = '';
@@ -1105,9 +1291,11 @@ function App() {
     await persistWorkspace(updated);
     setModal('');
     if (idCard) setGeneratedIdCard(idCard);
+    if (paymentReceipt) setSelectedPaymentReceipt(paymentReceipt);
     setNotice(kind === 'student'
       ? 'Student added. The ID card will be available to the administrator after a parent has viewed it.'
-      : `${kind === 'period' ? 'Timetable period' : kind[0].toUpperCase() + kind.slice(1)} saved.`);
+      : kind === 'payment' ? `Payment recorded. Receipt ${paymentReceipt.receiptNumber} generated.`
+        : `${kind === 'period' ? 'Timetable period' : kind[0].toUpperCase() + kind.slice(1)} saved.`);
   };
 
   const bulkAddStudents = async (rows, onProgress) => {
@@ -1381,24 +1569,39 @@ function App() {
   const unreadNotificationCount = visibleNotifications.filter((item) => !notificationStates[item.id]?.readAt).length;
   const visibleWorkspace = { ...workspace, announcements: visibleAnnouncements, events: visibleEvents };
   const idCardPrice = Number(workspace.profile.idCardPrice || 0);
-  const idCardAccessGranted = idCardPrice <= 0 || studentDemoGrants.some((grant) => grant.feature === 'id_card'
-    && (grant.scope_key === 'student'
-      || (user.role === 'parent' && grant.scope_key === `admission:${String(user.admissionNumber || '').toUpperCase()}`)));
+  const idCardAccessGranted = paidAccessGrants.some((grant) => grant.feature === 'id_card'
+    && String(grant.student_admission_number || '').toUpperCase() === String(user.admissionNumber || '').toUpperCase());
   const openStudentIdCard = async () => {
-    const student = workspace.students.find((item) => item.authUid === user.uid
+    const savedStudent = workspace.students.find((item) => item.authUid === user.uid
       || item.admissionNumber?.toUpperCase() === user.admissionNumber?.toUpperCase());
+    const student = savedStudent
+      ? { ...savedStudent, avatarUrl: savedStudent.avatarUrl || user.avatarUrl || '' }
+      : user.role === 'student' && user.admissionNumber ? {
+        id: user.id,
+        authUid: user.uid,
+        name: user.name,
+        admissionNumber: user.admissionNumber,
+        className: user.className,
+        avatarUrl: user.avatarUrl || '',
+      } : null;
     if (!student) {
       setNotice('Your student ID card is not available. Ask the school administrator to check your student profile.');
       return;
     }
-    if (!idCardAccessGranted && !await requestDemoAccess('id_card')) return;
+    if (!idCardAccessGranted) {
+      setNotice('Ask your parent or guardian to pay for your ID card before viewing it.');
+      return;
+    }
     setGeneratedIdCard({ type: 'Student', person: student, identifier: student.admissionNumber });
   };
   const openParentIdCard = async (student) => {
     if (!student) return;
-    const childScope = `admission:${String(student.admissionNumber || '').toUpperCase()}`;
-    const childGranted = idCardPrice <= 0 || studentDemoGrants.some((grant) => grant.feature === 'id_card' && grant.scope_key === childScope);
-    if (!childGranted && !await requestDemoAccess('id_card', workspace.profile.term, workspace.profile.session, student.admissionNumber)) return;
+    const childGranted = paidAccessGrants.some((grant) => grant.feature === 'id_card'
+      && String(grant.student_admission_number || '').toUpperCase() === String(student.admissionNumber || '').toUpperCase());
+    if (!childGranted) {
+      await requestAccessPayment('id_card', workspace.profile.term, workspace.profile.session, student.admissionNumber);
+      return;
+    }
     try {
       await recordParentStudentIdCardView(student.admissionNumber);
     } catch (error) {
@@ -1418,7 +1621,7 @@ function App() {
         <div className="school-switcher"><span className="school-avatar">{workspace.profile.logoDataUri ? <img src={workspace.profile.logoDataUri} alt={`${schoolName} logo`} /> : <School size={17} />}</span><span className="switcher-text"><strong>{schoolName}</strong><small>{readableRole(user.role)} workspace</small></span><ChevronDown size={16} /></div>
         <nav className="main-nav" aria-label="Main navigation">
           <span className="nav-caption">WORKSPACE</span>
-          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && unreadNotificationCount > 0 && <span className="nav-count">{unreadNotificationCount}</span>}</button>)}
+          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && unreadNotificationCount > 0 && <span className="nav-count">{unreadNotificationCount}</span>}{id === 'results' && user.role === 'admin' && pendingResultCount > 0 && <span className="nav-count">{pendingResultCount > 99 ? '99+' : pendingResultCount}</span>}</button>)}
         </nav>
         <div className="sidebar-bottom"><button className="user-card" onClick={signOut}><span className="user-avatar">{user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : user.name?.slice(0, 1) || 'E'}</span><span className="user-label"><strong>{user.name}</strong><small>{readableRole(user.role)}</small></span><LogOut size={17} /></button></div>
       </aside>
@@ -1430,7 +1633,7 @@ function App() {
           {notice && <div className="notice-banner"><Check size={16} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
           {activePage === 'home' && (user.role === 'super-admin'
             ? <SuperAdminDashboard onNavigate={navigate} />
-            : <HomePage user={user} workspace={visibleWorkspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} onStudentIdCard={openStudentIdCard} onParentIdCard={openParentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={studentDemoGrants} demoAccessLocalOnly={studentDemoLocalOnly} demoAccessBusy={studentDemoBusy === 'id_card'} />)}
+            : <HomePage user={user} workspace={visibleWorkspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} onStudentIdCard={openStudentIdCard} onParentIdCard={openParentIdCard} onViewPaymentReceipt={setSelectedPaymentReceipt} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={paidAccessGrants} accessBusy={accessPaymentBusy === 'id_card'} invoiceRefreshToken={invoiceRefreshToken} />)}
           {activePage === 'ai-companion' && user.role === 'student' && <AICompanionPage user={user} workspace={workspace} />}
           {activePage === 'calendar' && <CalendarPage user={user} events={visibleEvents} onAdd={() => setModal('event')} />}
           {activePage === 'people' && <PeoplePage workspace={workspace} query={query} setQuery={setQuery} user={user} onAdd={(kind) => setModal(kind)} onBulkAdd={bulkAddStudents} onViewStudentIdCard={openAdminStudentIdCard} onUpdate={async (member) => {
@@ -1459,15 +1662,15 @@ function App() {
           {activePage === 'classes' && <ClassesPage workspace={workspace} onAdd={() => setModal('class')} />}
           {activePage === 'attendance' && <AttendancePage workspace={workspace} user={user} onMark={markAttendance} onMarkClassroom={markClassroomAttendance} onMarkStaff={markStaffAttendance} />}
           {activePage === 'schedule' && <SchedulePage workspace={workspace} onAdd={(kind, day) => { if (kind === 'period') setTimetableModalDay(day || 'Monday'); setModal(kind); }} user={user} />}
-          {activePage === 'scheme' && <SchemeOfWorkPage />}
+          {activePage === 'scheme' && user.role !== 'parent' && <SchemeOfWorkPage />}
           {activePage === 'cbt' && <CbtPage workspace={workspace} user={user} onAdd={() => setModal('cbtExam')} onSubmit={async (exam, answers) => {
             const result = await submitCbtAttempt(exam.id, answers);
             setWorkspace((current) => ({ ...current, cbtAttempts: [...current.cbtAttempts, { exam_id: exam.id, student_name: user.name, score: result.score, total_questions: result.totalQuestions, submitted_at: result.submittedAt }] }));
             setNotice(`Exam submitted. Score: ${result.score}/${result.totalQuestions}.`);
           }} />}
-          {activePage === 'results' && <ResultsPage user={user} workspace={workspace} accessGrants={studentDemoGrants} accessLocalOnly={studentDemoLocalOnly} accessLoading={studentDemoLoading} accessBusy={studentDemoBusy === 'results'} onDemoUnlock={requestDemoAccess} />}
+          {activePage === 'results' && <ResultsPage user={user} workspace={workspace} accessGrants={paidAccessGrants} accessLoading={accessStatusLoading} accessBusy={accessPaymentBusy === 'results'} onPayAccess={requestAccessPayment} />}
           {activePage === 'updates' && <UpdatesPage workspace={workspace} user={user} onAdd={(kind) => setModal(kind)} notificationStates={notificationStates} notificationBusy={notificationBusy} onNotificationAction={changeNotificationState} />}
-          {activePage === 'finance' && <FinancePage workspace={workspace} user={user} onAdd={(kind) => setModal(kind)} onSavePricing={saveFinancePricing} />}
+          {activePage === 'finance' && <FinancePage workspace={workspace} user={user} onAdd={(kind) => setModal(kind)} onSavePricing={saveFinancePricing} onViewReceipt={setSelectedPaymentReceipt} />}
           {activePage === 'reports' && <ReportsPage workspace={workspace} />}
           {activePage === 'settings' && (user.role === 'teacher'
             ? <TeacherSettingsPage user={user} onSaveProfile={saveTeacherProfile} onChangePassword={changeTeacherPassword} />
@@ -1479,6 +1682,7 @@ function App() {
       </main>
       {modal && <RecordModal kind={modal} workspace={workspace} user={user} initialDay={timetableModalDay} onClose={() => setModal('')} onSave={addRecord} />}
       {generatedIdCard && <IdCardDialog card={generatedIdCard} workspace={workspace} onClose={() => setGeneratedIdCard(null)} onGenerateStudentCredentials={generateStudentLoginCredentials} />}
+      {selectedPaymentReceipt && <PaymentReceiptDialog payment={selectedPaymentReceipt} workspace={workspace} onClose={() => setSelectedPaymentReceipt(null)} />}
     </div>
   );
 }
@@ -1707,7 +1911,7 @@ function SuperAdminDashboard({ showAllSchools = false, onNavigate }) {
   </>;
 }
 
-function HomePage({ user, workspace, onNavigate, onAdd, onStudentIdCard, onParentIdCard, idCardAccessGranted, idCardPrice, idCardGrants, demoAccessLocalOnly, demoAccessBusy }) {
+function HomePage({ user, workspace, onNavigate, onAdd, onStudentIdCard, onParentIdCard, onViewPaymentReceipt, idCardAccessGranted, idCardPrice, idCardGrants, accessBusy, invoiceRefreshToken }) {
   const { students, staff, classes, attendance, payments, announcements, events } = workspace;
   const classTeacherProfile = user.role === 'teacher'
     ? staff.find((item) => item.authUid === user.uid || item.email === user.email)
@@ -1721,21 +1925,21 @@ function HomePage({ user, workspace, onNavigate, onAdd, onStudentIdCard, onParen
   const greetingName = user.name?.split(' ')[0] || 'there';
   return <>
     <PageHeading eyebrow="SCHOOL OVERVIEW" title={`Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, ${greetingName}`} description={`${workspace.profile.term || 'First term'}  ·  ${workspace.profile.session || '2026/2027'} session`} actions={<span className="live-pill"><i /> SCHOOL WORKSPACE</span>} />
-    {isStudent ? <StudentOverview user={user} workspace={workspace} onNavigate={onNavigate} onStudentIdCard={onStudentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} demoAccessLocalOnly={demoAccessLocalOnly} demoAccessBusy={demoAccessBusy} /> : user.role === 'parent' ? <ParentOverview user={user} workspace={workspace} onNavigate={onNavigate} onParentIdCard={onParentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={idCardGrants} demoAccessLocalOnly={demoAccessLocalOnly} demoAccessBusy={demoAccessBusy} /> : <>
+    {isStudent ? <StudentOverview user={user} workspace={workspace} onNavigate={onNavigate} onStudentIdCard={onStudentIdCard} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} accessBusy={accessBusy} /> : user.role === 'parent' ? <ParentOverview user={user} workspace={workspace} onNavigate={onNavigate} onParentIdCard={onParentIdCard} onViewReceipt={onViewPaymentReceipt} idCardPrice={idCardPrice} idCardGrants={idCardGrants} accessBusy={accessBusy} invoiceRefreshToken={invoiceRefreshToken} /> : <>
       <div className="metric-grid"><MetricCard label="Total students" value={students.length.toLocaleString()} note="Enrolled this session" icon={GraduationCap} tone="green" />{user.role !== 'teacher' && <MetricCard label="Active staff" value={staff.filter((item) => item.status !== 'Inactive').length.toLocaleString()} note={`${staff.filter((item) => item.role === 'teacher').length} teachers`} icon={Users} tone="blue" />}<MetricCard label="Present today" value={todayAttendance.length ? `${present} / ${todayAttendance.length}` : '"'} note={todayAttendance.length ? `${todayAttendance.filter((item) => item.status === 'Absent').length} absent` : 'Attendance not recorded yet'} icon={ClipboardCheck} tone="amber" />{user.role !== 'teacher' && <MetricCard label="Fees collected" value={money(collection, workspace.profile.currency)} note="This month" icon={Coins} tone="coral" />}</div>
       <div className="dashboard-grid"><Panel title="School activity" className="activity-panel"><div className="activity-summary"><div><span className="chart-kicker">STUDENT ATTENDANCE</span><strong>{todayAttendance.length ? `${Math.round((present / todayAttendance.length) * 100)}%` : '"'}</strong><small>{todayAttendance.length ? `${present} students present today` : "Mark today's attendance to see a summary"}</small></div><div className="donut" style={{ '--percent': todayAttendance.length ? `${(present / todayAttendance.length) * 100}%` : '0%' }}><span>{todayAttendance.length ? `${Math.round((present / todayAttendance.length) * 100)}%` : '0%'}</span></div></div><div className="chart-baseline"><span>Attendance updates appear here as your school records them.</span></div></Panel>{(user.role === 'admin' || canPlanTimetable) && <Panel title="Quick actions" className="quick-panel"><div className="quick-actions">{user.role === 'admin' && <><button onClick={() => onAdd('student')}><span className="quick-icon green"><Users size={18} /></span><span><strong>Add a student</strong><small>Register a learner</small></span><ArrowRight size={15} /></button><button onClick={() => onAdd('announcement')}><span className="quick-icon amber"><Bell size={18} /></span><span><strong>Share an update</strong><small>Post a school announcement</small></span><ArrowRight size={15} /></button></>}{canPlanTimetable && <button onClick={() => onAdd('period')}><span className="quick-icon blue"><CalendarDays size={18} /></span><span><strong>Plan extra-curricular subject or activity</strong><small>Schedule class subjects and school activities</small></span><ArrowRight size={15} /></button>}</div></Panel>}<Panel title="Recent announcements" link="View all" onClick={() => onNavigate('updates')} className="announcements-panel">{announcements.length ? <div className="announcement-list">{announcements.slice(0, 4).map((item) => <AnnouncementRow key={item.id} item={item} workspace={workspace} />)}</div> : <div className="compact-empty"><Bell size={19} /><span><strong>No announcements yet</strong><small>School updates will appear here.</small></span><button onClick={() => onAdd('announcement')} aria-label="Create announcement"><Plus size={17} /></button></div>}</Panel><Panel title="Upcoming events" link="View calendar" onClick={() => onNavigate('calendar')} className="events-panel">{events.filter((item) => item.date >= todayKey()).length ? events.filter((item) => item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 3).map((event) => <div className="event-row" key={event.id}><span className="event-date"><strong>{new Date(`${event.date}T00:00:00`).getDate()}</strong><small>{new Date(`${event.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short' })}</small></span><span><strong>{event.title}</strong><small>{event.type || 'School event'}</small></span></div>) : <div className="compact-empty"><CalendarDays size={19} /><span><strong>No upcoming events</strong><small>Add school events and deadlines.</small></span><button onClick={() => onAdd('event')} aria-label="Add event"><Plus size={17} /></button></div>}</Panel></div>
       {user.role === 'super-admin' && <div className="super-admin-note"><Shield size={16} /><span><strong>Account access</strong> Assign school account roles from the access panel below.</span></div>}
     </>}
   </>;
 }
-function StudentOverview({ user, workspace, onNavigate, onStudentIdCard, idCardAccessGranted, idCardPrice, demoAccessLocalOnly, demoAccessBusy }) {
+function StudentOverview({ user, workspace, onNavigate, onStudentIdCard, idCardAccessGranted, idCardPrice, accessBusy }) {
   const student = workspace.students.find((item) => item.admissionNumber === user.admissionNumber) || user;
   const studentClass = workspace.classes.find((item) => classLabel(item).toLowerCase() === String(student.className || '').toLowerCase());
   const periods = workspace.classTimetable.filter((item) => item.classId === studentClass?.id).sort((a, b) => a.startTime.localeCompare(b.startTime));
   const assessments = workspace.scheduledAssessments.filter((item) => item.classId === studentClass?.id && item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date));
   return <><div className="student-welcome"><div><span className="eyebrow">STUDENT WORKSPACE</span><h2>Hello, {user.name}</h2><p>{student.className || 'Class not assigned'}</p></div><span className="welcome-mark"><GraduationCap size={26} /></span></div>
     <Panel title="My AI Companion" className="student-ai-card"><p>Get step-by-step help with your subjects and practice what you're learning.</p><button className="button-primary" type="button" onClick={() => onNavigate('ai-companion')}><Sparkles size={15} />Start learning</button><small>AI-generated explanations are learning support; your teachers remain your guides.</small></Panel>
-    <Panel title="Student ID card" className="student-access-panel"><p>{idCardPrice > 0 ? `School ID card price: ${money(idCardPrice, workspace.profile.currency)}.` : 'Your school ID card is available at no charge.'} {idCardAccessGranted ? 'You can view and print your card.' : 'Unlock this demo feature to view and print your card; no payment is processed.'}</p>{demoAccessLocalOnly && <small>Demo access is saved on this device only.</small>}<button className="button-primary" type="button" disabled={demoAccessBusy} onClick={onStudentIdCard}>{demoAccessBusy ? 'Unlocking…' : idCardAccessGranted ? 'View and print ID card' : `Demo unlock  ·  ${money(idCardPrice, workspace.profile.currency)}`}</button></Panel>
+    <Panel title="Student ID card" className="student-access-panel"><p>{idCardAccessGranted ? 'Your parent has paid. You can view and print your card.' : 'Payment is required to view or print your ID card.'}</p><button className="button-primary" type="button" disabled={accessBusy || !idCardAccessGranted} onClick={onStudentIdCard}>{idCardAccessGranted ? 'View and print ID card' : 'Parent payment required'}</button></Panel>
     <div className="student-grid"><Panel title="Class timetable" link="Open timetable" onClick={() => onNavigate('schedule')} className="student-panel"><SimplePeriods periods={periods.slice(0, 5)} empty="No timetable periods are scheduled for your class yet." /></Panel><Panel title="Upcoming tests & examinations" link="View schedule" onClick={() => onNavigate('schedule')} className="student-panel"><div className="announcement-list">{assessments.length ? assessments.slice(0, 4).map((item) => <div className="list-row" key={item.id}><span className="list-icon blue"><CalendarDays size={16} /></span><span className="list-main"><strong>{item.kind}: {item.title}</strong><small>{item.subject}  ·  {formattedDate(item.date)}</small></span><span className="status-tag status-info">Upcoming</span></div>) : <p className="quiet-empty">No upcoming tests or examinations are scheduled.</p>}</div></Panel></div><Panel title="School updates" link="All updates" onClick={() => onNavigate('updates')}><div className="announcement-list">{workspace.announcements.length ? workspace.announcements.slice(0, 3).map((item) => <AnnouncementRow key={item.id} item={item} workspace={workspace} />) : <p className="quiet-empty">School announcements will appear here.</p>}</div></Panel></>;
 }
 function AICompanionPage({ user, workspace }) {
@@ -1921,8 +2125,16 @@ function AICompanionPage({ user, workspace }) {
     </div>
   </>;
 }
-function ParentOverview({ user, workspace, onNavigate, onParentIdCard, idCardAccessGranted, idCardPrice, idCardGrants = [], demoAccessLocalOnly, demoAccessBusy }) {
+function ParentOverview({ user, workspace, onNavigate, onParentIdCard, onViewReceipt, idCardPrice, idCardGrants = [], accessBusy, invoiceRefreshToken }) {
   const children = workspace.students;
+  const childAdmissions = new Set(children.map((student) => String(student.admissionNumber || '').trim().toUpperCase()));
+  const receipts = workspace.payments
+    .filter((payment) => payment.receiptNumber && (
+      String(payment.parentAuthUid || '') === String(user.uid || '')
+      || childAdmissions.has(String(payment.studentAdmissionNumber || '').trim().toUpperCase())
+    ))
+    .slice()
+    .sort((first, second) => String(second.date || '').localeCompare(String(first.date || '')));
   const childClassIds = new Set(workspace.classes.filter((schoolClass) => children.some((student) => classLabel(schoolClass).toLowerCase() === String(student.className || '').toLowerCase())).map((schoolClass) => schoolClass.id));
   const assessments = workspace.scheduledAssessments.filter((item) => childClassIds.has(item.classId) && item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date));
   const childAuthIds = new Set(children.map((student) => student.authUid).filter(Boolean));
@@ -1931,11 +2143,22 @@ function ParentOverview({ user, workspace, onNavigate, onParentIdCard, idCardAcc
   return <>
     <div className="student-welcome"><div><span className="eyebrow">FAMILY & SCHOOL UPDATES</span><h2>Welcome, {user.name}</h2><p>{children.length ? `${children.length} linked ${children.length === 1 ? 'child' : 'children'}` : 'Your family and school updates workspace'}</p></div><span className="welcome-mark"><Users size={24} /></span></div>
     {children.length ? <div className="metric-grid compact-metrics">{children.map((student) => <article className="metric-card" key={student.id}><span className="metric-icon green"><GraduationCap size={18} /></span><span className="metric-label">Linked student</span><strong>{student.name}</strong><small>{student.className || 'Class not assigned'}</small><small>{workspace.attendance.filter((item) => item.studentId === student.id && item.kind !== 'classroom' && item.kind !== 'staff' && item.date.startsWith(todayKey().slice(0, 7))).length} attendance records this month</small></article>)}</div> : <div className="notice-banner"><CircleHelp size={16} />No student is linked to this parent account yet. Ask your school administrator to update the parent profile.</div>}
-    {children.length > 0 && <Panel title="Children's ID cards" className="student-access-panel"><p>{idCardPrice > 0 ? `School ID card price: ${money(idCardPrice, workspace.profile.currency)} per student.` : 'Student ID cards are available at no charge.'}</p>{demoAccessLocalOnly && <small>Demo access is saved on this device only.</small>}<div className="result-save-actions">{children.map((student) => {
-      const scope = `admission:${String(student.admissionNumber || '').toUpperCase()}`;
-      const granted = idCardPrice <= 0 || idCardGrants.some((grant) => grant.feature === 'id_card' && grant.scope_key === scope);
-      return <button key={student.id} className="button-primary" type="button" disabled={demoAccessBusy} onClick={() => onParentIdCard(student)}>{demoAccessBusy ? 'Unlocking…' : `${granted ? 'View' : 'Unlock'} ID card · ${student.name}`}</button>;
+    {children.length > 0 && <Panel title="Children's ID cards" className="student-access-panel"><div className="result-save-actions">{children.map((student) => {
+      const granted = idCardGrants.some((grant) => grant.feature === 'id_card'
+        && String(grant.student_admission_number || '').toUpperCase() === String(student.admissionNumber || '').toUpperCase());
+      return <button key={student.id} className="button-primary" type="button" disabled={accessBusy} onClick={() => onParentIdCard(student)}>{accessBusy ? 'Opening Paystack…' : granted ? `View ID card · ${student.name}` : `Pay ${money(500 + idCardPrice, 'NGN')} · ${student.name}`}</button>;
     })}</div></Panel>}
+    <ParentSchoolInvoices user={user} workspace={workspace} onViewReceipt={onViewReceipt} refreshToken={invoiceRefreshToken} />
+    <Panel title="Payment receipts" className="parent-receipts-panel">
+      {receipts.length
+        ? <div className="parent-receipt-list">{receipts.slice(0, 8).map((payment) => <article className="parent-receipt-row" key={payment.id}>
+          <span className="list-icon green"><Coins size={16} /></span>
+          <span className="list-main"><strong>{payment.category}</strong><small>{payment.studentName || payment.parentName || 'Parent account'} · {payment.receiptNumber} · {formattedDate(payment.date)}</small></span>
+          <strong className="parent-receipt-amount">{money(payment.amount, payment.currency || workspace.profile.currency)}</strong>
+          <button className="text-link" type="button" onClick={() => onViewReceipt(payment)}>View receipt</button>
+        </article>)}</div>
+        : <p className="quiet-empty">Receipts for payments recorded for your linked children will appear here.</p>}
+    </Panel>
     <div className="student-grid">
       <Panel title="School updates" link="All updates" onClick={() => onNavigate('updates')}><div className="announcement-list">{updates.length ? updates.slice(0, 4).map((item) => <AnnouncementRow key={item.id} item={item} workspace={workspace} />) : <p className="quiet-empty">School announcements will appear here.</p>}</div></Panel>
       <Panel title="Upcoming tests & examinations" link="View schedule" onClick={() => onNavigate('schedule')}><div className="announcement-list">{assessments.length ? assessments.slice(0, 4).map((item) => <div className="list-row" key={item.id}><span className="list-icon blue"><CalendarDays size={16} /></span><span className="list-main"><strong>{item.kind}: {item.title}</strong><small>{item.subject}  ·  {formattedDate(item.date)}</small></span></div>) : <p className="quiet-empty">No upcoming tests or examinations are scheduled.</p>}</div></Panel>
@@ -1944,6 +2167,141 @@ function ParentOverview({ user, workspace, onNavigate, onParentIdCard, idCardAcc
     {cbtResults.length > 0 && <Panel title="Children's CBT results" className="table-panel"><PeopleTable headings={['Student', 'Exam', 'Score', 'Submitted']} rows={cbtResults.map((attempt) => [attempt.student_name, workspace.cbtExams.find((exam) => exam.id === attempt.exam_id)?.title || 'CBT exam', `${attempt.score}/${attempt.total_questions}`, new Date(attempt.submitted_at).toLocaleString()])} /></Panel>}
   </>;
 }
+
+function ParentSchoolInvoices({ user, workspace, onViewReceipt, refreshToken }) {
+  const [invoices, setInvoices] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busyInvoiceId, setBusyInvoiceId] = useState('');
+  const [paymentError, setPaymentError] = useState('');
+  const [liveNotice, setLiveNotice] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    let requestInFlight = false;
+    let refreshQueued = false;
+    const refresh = (showLoading = false) => {
+      if (requestInFlight) {
+        refreshQueued = true;
+        return;
+      }
+      requestInFlight = true;
+      if (showLoading) setLoading(true);
+      listSchoolFeeInvoices()
+        .then((items) => {
+          if (active) {
+            setInvoices(items.filter((invoice) => String(invoice.parentId) === String(user.uid)));
+            setError('');
+          }
+        })
+        .catch((loadError) => {
+          if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load school fee invoices.');
+        })
+        .finally(() => {
+          requestInFlight = false;
+          if (active && showLoading) setLoading(false);
+          if (active && refreshQueued) {
+            refreshQueued = false;
+            window.setTimeout(() => refresh(), 0);
+          }
+        });
+    };
+    const refreshFromFocus = () => refresh();
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = subscribeToSchoolFinanceUpdates({
+        schoolId: user.schoolId,
+        parentId: user.uid,
+        onChange: refreshFromFocus,
+        onStatus: (status) => {
+          if (status === 'SUBSCRIBED') setLiveNotice('');
+          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            setLiveNotice('Live invoice updates are temporarily unavailable; automatic refresh is active.');
+          }
+        },
+      });
+    } catch {
+      setLiveNotice('Live invoice updates are unavailable; automatic refresh is active.');
+    }
+    refresh(true);
+    const interval = window.setInterval(refreshFromFocus, 30000);
+    window.addEventListener('focus', refreshFromFocus);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshFromFocus);
+      unsubscribe();
+    };
+  }, [user.uid, user.schoolId, refreshToken]);
+
+  const payInvoice = async (event, invoice) => {
+    event.preventDefault();
+    setPaymentError('');
+    const amount = Number(new FormData(event.currentTarget).get('amount'));
+    if (!Number.isFinite(amount) || amount <= 0 || amount > Number(invoice.balance)) {
+      setPaymentError(`Enter an amount greater than zero and no more than the ${money(invoice.balance, 'NGN')} balance.`);
+      return;
+    }
+    setBusyInvoiceId(invoice.id);
+    try {
+      const payment = await initializeSchoolFeeInvoicePayment(invoice.id, amount);
+      if (payment.paid) {
+        setInvoices(await listSchoolFeeInvoices());
+        setPaymentError('This invoice payment is already confirmed.');
+        return;
+      }
+      if (!payment.authorizationUrl) throw new Error('Paystack did not return a checkout link.');
+      window.location.assign(payment.authorizationUrl);
+    } catch (paymentStartError) {
+      setPaymentError(paymentStartError instanceof Error ? paymentStartError.message : 'Could not start the invoice payment.');
+    } finally {
+      setBusyInvoiceId('');
+    }
+  };
+
+  return <Panel title="School fee invoices" className="parent-invoices-panel">
+    {error && <p className="form-alert" role="alert">{error}</p>}
+    {paymentError && <p className="form-alert" role="alert">{paymentError}</p>}
+    {liveNotice && <p className="quiet-empty" role="status">{liveNotice}</p>}
+    {loading
+      ? <p className="quiet-empty">Loading invoices…</p>
+      : invoices.length ? <div className="parent-invoice-list">{invoices.map((invoice) => (
+        <article className="parent-invoice-card" key={invoice.id}>
+          <header className="parent-invoice-header">
+            <div><strong>{invoice.invoiceNumber}</strong><small>{invoice.term} · {invoice.session}</small></div>
+            <span className={`status-tag ${invoice.status === 'paid' ? 'status-active' : invoice.status === 'partial' ? 'status-info' : 'status-warning'}`}>{invoice.status}</span>
+          </header>
+          <div className="parent-invoice-items">{invoice.items.map((item) => (
+            <div className="parent-invoice-item" key={item.id}>
+              <span><strong>{item.feeName}</strong><small>{item.studentName} · {item.className}</small></span>
+              <strong>{money(item.amount, invoice.currency)}</strong>
+            </div>
+          ))}</div>
+          <div className="parent-invoice-totals">
+            <span>Invoice total <strong>{money(invoice.totalAmount, invoice.currency)}</strong></span>
+            <span>Paid <strong>{money(invoice.paidAmount, invoice.currency)}</strong></span>
+            <span>Remaining balance <strong>{money(invoice.balance, invoice.currency)}</strong></span>
+          </div>
+          {invoice.payments.length > 0 && <div className="parent-invoice-payments">
+            {invoice.payments.map((payment) => <div className="parent-invoice-payment" key={payment.id}>
+              <span>{payment.receiptNumber} · {formattedDate(payment.date)}</span>
+              <strong>{money(payment.amount, payment.currency)}</strong>
+              <button className="text-link" type="button" onClick={() => onViewReceipt(payment)}>View receipt</button>
+            </div>)}
+          </div>}
+          {invoice.pendingPayment?.checkoutUrl
+            ? <a className="button-primary parent-invoice-checkout" href={invoice.pendingPayment.checkoutUrl}>Continue pending payment · {money(invoice.pendingPayment.grossAmount, invoice.currency)}</a>
+            : Number(invoice.balance) > 0 && <form className="parent-invoice-pay-form" onSubmit={(event) => payInvoice(event, invoice)}>
+              <label>Amount to pay<input name="amount" type="number" min="0.01" max={invoice.balance} step="0.01" defaultValue={invoice.balance} required /></label>
+              <button className="button-primary" type="submit" disabled={busyInvoiceId === invoice.id}>{busyInvoiceId === invoice.id ? 'Opening Paystack…' : 'Pay online'}</button>
+              <small>A ₦50 Edu-Meet fee is added to each online payment. Offline payments recorded by the school do not include this fee.</small>
+            </form>}
+        </article>
+      ))}</div>
+      : <p className="quiet-empty">Invoices from your school will appear here.</p>}
+  </Panel>;
+}
+
 function StudentAssignmentPicker({ students, selectedAdmissions, onChange, label, emptyMessage }) {
   const [search, setSearch] = useState('');
   const selected = new Set(selectedAdmissions.map((admission) => String(admission).trim().toUpperCase()).filter(Boolean));
@@ -2571,7 +2929,7 @@ function SchedulePage({ workspace, onAdd, user }) {
     </> : <Panel title="Scheduled tests & examinations" className="table-panel">{assessments.length ? <PeopleTable headings={['Assessment', 'Class', 'Subject', 'Date', 'Time']} rows={assessments.map((item) => [`${item.kind}: ${item.title}`, classLabel(workspace.classes.find((schoolClass) => schoolClass.id === item.classId) || {}), item.subject, formattedDate(item.date), item.startTime || '"'])} /> : <EmptyState title="No upcoming assessments" text="Teachers can schedule tests and examinations for their assigned classes." action={canSetAssessment ? 'Add an assessment' : ''} onClick={() => onAdd('assessment')} />}</Panel>}
   </>;
 }
-function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = false, accessLoading = false, accessBusy = false, onDemoUnlock }) {
+function ResultsPage({ user, workspace, accessGrants = [], accessLoading = false, accessBusy = false, onPayAccess }) {
   const teacherProfile = user.role === 'teacher'
     ? workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email) || user.teacherProfile
     : null;
@@ -2597,6 +2955,8 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
   const [caMaximum, setCaMaximum] = useState('40');
   const [examMaximum, setExamMaximum] = useState('60');
   const [results, setResults] = useState([]);
+  const [publishedResultScopes, setPublishedResultScopes] = useState([]);
+  const [publishedScopesLoading, setPublishedScopesLoading] = useState(false);
   const [scoreDrafts, setScoreDrafts] = useState({});
   const [studentRemark, setStudentRemark] = useState('');
   const [loading, setLoading] = useState(true);
@@ -2624,7 +2984,22 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
       .catch((loadError) => { if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load student results.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [reload, user.role, teacherProfile?.teacherType]);
+  }, [reload, user.role, teacherProfile?.teacherType, accessGrants]);
+
+  useEffect(() => {
+    if (!['student', 'parent'].includes(user.role)) {
+      setPublishedResultScopes([]);
+      setPublishedScopesLoading(false);
+      return undefined;
+    }
+    let active = true;
+    setPublishedScopesLoading(true);
+    listMyPublishedResultScopes()
+      .then((scopes) => { if (active) setPublishedResultScopes(scopes); })
+      .catch((loadError) => { if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load released result periods.'); })
+      .finally(() => { if (active) setPublishedScopesLoading(false); });
+    return () => { active = false; };
+  }, [user.uid, user.role]);
 
   const filteredResults = useMemo(() => results.filter((item) => item.class_id === selectedClassId
     && item.term === term && item.session === session), [results, selectedClassId, term, session]);
@@ -2666,8 +3041,15 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
       : '';
   const publishedResults = results.filter((item) => item.status === 'published'
     && item.student_id === reportStudentId && item.term === term && item.session === session);
+  const reportAdmissionNumber = String(reportStudent?.admissionNumber || user.admissionNumber || '').toUpperCase();
+  const hasPublishedResult = publishedResultScopes.some((scope) => (
+    String(scope.student_admission_number || '').toUpperCase() === reportAdmissionNumber
+    && scope.term === term
+    && scope.session === session
+  ));
   const resultAccessPrice = Number(workspace.profile.resultAccessPrice || 0);
-  const resultAccessGranted = user.role !== 'student' || resultAccessPrice <= 0 || accessGrants.some((grant) => grant.feature === 'results'
+  const resultAccessGranted = accessGrants.some((grant) => grant.feature === 'results'
+    && String(grant.student_admission_number || '').toUpperCase() === reportAdmissionNumber
     && grant.scope_key === resultAccessScopeKey(term, session));
 
   useEffect(() => {
@@ -2812,7 +3194,7 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
   };
 
   const unlockTermResults = async () => {
-    const unlocked = await onDemoUnlock('results', term, session);
+    const unlocked = await onPayAccess('results', term, session, reportAdmissionNumber);
     if (unlocked) setReload((current) => current + 1);
   };
   const exportResultAsJpeg = async (elementId, fileName) => {
@@ -2867,12 +3249,11 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
         return <option key={admissionNumber} value={admissionNumber}>{linkedStudent?.name || linkedResult?.student_name || `Linked child ${index + 1}`}</option>;
       })}</select></label></div>}
       <div className="result-filters student-result-filters"><label>Term<select value={term} onChange={(event) => setTerm(event.target.value)}><option>First term</option><option>Second term</option><option>Third term</option></select></label><label>Session<input value={session} onChange={(event) => setSession(event.target.value)} /></label></div>
-      {accessLocalOnly && <div className="notice-banner"><CircleHelp size={16} />Demo access is stored on this device only until the student access migration is applied.</div>}
       {error && <p className="form-alert" role="alert">{error}</p>}
-      {loading || accessLoading ? <Panel title="My results"><p className="quiet-empty">Loading published results…</p></Panel>
-        : user.role === 'student' && resultAccessPrice > 0 && !resultAccessGranted ? <Panel title={`${term} results  ·  ${session}`} className="student-access-panel"><p>Set by your school: {money(resultAccessPrice, workspace.profile.currency)} per term. Demo access unlocks this report without processing a real payment.</p><button className="button-primary" type="button" disabled={accessBusy} onClick={unlockTermResults}>{accessBusy ? 'Unlocking…' : `Demo unlock  ·  ${money(resultAccessPrice, workspace.profile.currency)}`}</button></Panel>
+      {loading || accessLoading || publishedScopesLoading ? <Panel title="My results"><p className="quiet-empty">Loading published results…</p></Panel>
+        : hasPublishedResult && !resultAccessGranted ? <Panel title={`${term} results  ·  ${session}`} className="student-access-panel"><p>This released result is locked until payment is confirmed.</p>{user.role === 'parent' ? <button className="button-primary" type="button" disabled={accessBusy} onClick={unlockTermResults}>{accessBusy ? 'Opening Paystack…' : `Pay ${money(500 + resultAccessPrice, 'NGN')} and view result`}</button> : <p className="quiet-empty">Ask your parent or guardian to pay for this result.</p>}</Panel>
         : report.length ? <article id="student-report-card" className={`report-card-print report-card-${reportTemplate}`} style={{ '--report-card-accent': reportAccent }}>
-        <div className="report-authentic-watermark" aria-hidden="true">{schoolDisplayName(workspace, user)}</div>
+        {workspace.profile.logoDataUri && <img className="report-authentic-watermark" src={workspace.profile.logoDataUri} alt="" aria-hidden="true" />}
         <div className="report-authentic-stamp" aria-label="Original copy"><strong>ORIGINAL</strong><span>{schoolDisplayName(workspace, user)}</span><small>COPY</small></div>
         <header className="report-card-header">
           <div className="report-card-brand">{workspace.profile.logoDataUri && <img src={workspace.profile.logoDataUri} alt="" />}<span><small>{schoolDisplayName(workspace, user)}</small><h2>Academic Report Card</h2><p>{reportMotto}</p></span></div>
@@ -2988,7 +3369,7 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
     && (staffMember.classIds || []).includes(selectedClassId));
   if (!isTeacher && !isAdmin) return <Panel title="Student results"><EmptyState title="Results are unavailable" text="This account does not have permission to access student report cards." /></Panel>;
   return <>
-    <PageHeading eyebrow="ACADEMIC RESULTS" title={isTeacher ? 'Class results broadsheet' : 'Review and release results'} description={isTeacher ? 'Select a student to enter all class subjects, save a draft, or submit complete scores.' : 'Review results, approve completed submissions, and refer to published broadsheets.'} actions={publishedBroadsheet.length > 0 ? <button className="button-primary" type="button" disabled={exporting} onClick={() => exportResultAsJpeg('class-results-broadsheet', `${selectedClass ? classLabel(selectedClass) : 'class'}-${term}-${session}-broadsheet.jpg`)}><Download size={15} />{exporting ? 'Creating JPEG…' : 'Download JPEG'}</button> : null} />
+    <PageHeading eyebrow="ACADEMIC RESULTS" title={isTeacher ? 'Class results broadsheet' : 'Review and release results'} description={isTeacher ? 'Select a student to enter all class subjects, save a draft, or submit complete scores.' : 'Review results, approve completed submissions, and refer to published broadsheets.'} actions={<>{isAdmin && pendingResults.length > 0 && <span className="status-tag status-pending">{pendingResults.length} pending approval</span>}{publishedBroadsheet.length > 0 && <button className="button-primary" type="button" disabled={exporting} onClick={() => exportResultAsJpeg('class-results-broadsheet', `${selectedClass ? classLabel(selectedClass) : 'class'}-${term}-${session}-broadsheet.jpg`)}><Download size={15} />{exporting ? 'Creating JPEG…' : 'Download JPEG'}</button>}</>} />
     {exportError && <p className="form-alert" role="alert">{exportError}</p>}
     <div className="result-filters">
       <label>Class<select value={selectedClassId} onChange={(event) => setSelectedClassId(event.target.value)}><option value="">Select a class</option>{classOptions.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>
@@ -3031,7 +3412,7 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLocalOnly = fal
 
         <Panel title={`${isTeacher ? 'Current and previous' : 'Published'} results broadsheet  ·  ${selectedClass ? classLabel(selectedClass) : 'Choose a class'}`} className="table-panel">
           {publishedBroadsheet.length ? <article id="class-results-broadsheet" className="class-results-broadsheet">
-            <div className="broadsheet-authentic-watermark" aria-hidden="true">{schoolDisplayName(workspace, user)}</div>
+            {workspace.profile.logoDataUri && <img className="broadsheet-authentic-watermark" src={workspace.profile.logoDataUri} alt="" aria-hidden="true" />}
             <div className="broadsheet-authentic-stamp" aria-label="Original copy"><strong>ORIGINAL</strong><span>{schoolDisplayName(workspace, user)}</span><small>COPY</small></div>
             <header className="broadsheet-header">
               <div className="broadsheet-logo">
@@ -3235,12 +3616,396 @@ function UpdatesPage({ workspace, user, onAdd, notificationStates, notificationB
     </div>}
   </>;
 }
-function FinancePage({ workspace, user, onAdd, onSavePricing }) {
+function SchoolFeeManagement({ workspace, user, onViewReceipt, onDataLoaded }) {
+  const [feeSchedules, setFeeSchedules] = useState([]);
+  const [feeInvoices, setFeeInvoices] = useState([]);
+  const [financeError, setFinanceError] = useState('');
+  const [financeNotice, setFinanceNotice] = useState('');
+  const [liveNotice, setLiveNotice] = useState('');
+  const [financeBusy, setFinanceBusy] = useState(false);
+  const [scheduleName, setScheduleName] = useState('');
+  const [scheduleClass, setScheduleClass] = useState('');
+  const [scheduleAmount, setScheduleAmount] = useState('');
+  const [scheduleTerm, setScheduleTerm] = useState(workspace.profile.term || 'First term');
+  const [scheduleSession, setScheduleSession] = useState(workspace.profile.session || '');
+  const [invoiceParentId, setInvoiceParentId] = useState('');
+  const [invoiceTerm, setInvoiceTerm] = useState(workspace.profile.term || 'First term');
+  const [invoiceSession, setInvoiceSession] = useState(workspace.profile.session || '');
+  const [invoiceForPayment, setInvoiceForPayment] = useState(null);
+  const [offlinePaymentBusy, setOfflinePaymentBusy] = useState(false);
+  const [offlinePaymentError, setOfflinePaymentError] = useState('');
+  const parentAccounts = workspace.staff.filter((member) => member.role === 'parent'
+    && (member.authUid || member.id)
+    && String(member.status || 'Active').toLowerCase() === 'active');
+  const scheduleClasses = workspace.classes.filter((item) => item.status !== 'Inactive');
+  const currentSchedules = feeSchedules.filter((item) => item.session === scheduleSession && item.term === scheduleTerm);
+
+  const reloadFinance = async () => {
+    const [schedules, invoices] = await Promise.all([listSchoolFeeSchedules(), listSchoolFeeInvoices()]);
+    setFeeSchedules(schedules);
+    setFeeInvoices(invoices);
+    onDataLoaded(schedules, invoices);
+    setFinanceError('');
+    return { schedules, invoices };
+  };
+  useEffect(() => {
+    if (user.role !== 'admin') return undefined;
+    let active = true;
+    let requestInFlight = false;
+    let refreshQueued = false;
+    const load = async () => {
+      if (requestInFlight) {
+        refreshQueued = true;
+        return;
+      }
+      requestInFlight = true;
+      try {
+        const [schedules, invoices] = await Promise.all([listSchoolFeeSchedules(), listSchoolFeeInvoices()]);
+        if (active) {
+          setFeeSchedules(schedules);
+          setFeeInvoices(invoices);
+          onDataLoaded(schedules, invoices);
+          setFinanceError('');
+        }
+      } catch (loadError) {
+        if (active) setFinanceError(loadError instanceof Error ? loadError.message : 'Could not load fee schedules and invoices.');
+      } finally {
+        requestInFlight = false;
+        if (active && refreshQueued) {
+          refreshQueued = false;
+          window.setTimeout(load, 0);
+        }
+      }
+    };
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = subscribeToSchoolFinanceUpdates({
+        schoolId: user.schoolId,
+        onChange: load,
+        onStatus: (status) => {
+          if (status === 'SUBSCRIBED') setLiveNotice('');
+          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            setLiveNotice('Live fee updates are temporarily unavailable; automatic refresh is active.');
+          }
+        },
+      });
+    } catch {
+      setLiveNotice('Live fee updates are unavailable; automatic refresh is active.');
+    }
+    load();
+    const interval = window.setInterval(load, 30000);
+    window.addEventListener('focus', load);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', load);
+      unsubscribe();
+    };
+  }, [user.role, user.uid, user.schoolId, workspace.profile.session, workspace.profile.term]);
+
+  const createFeeSchedule = async (event) => {
+    event.preventDefault();
+    setFinanceError('');
+    setFinanceNotice('');
+    const amount = Number(scheduleAmount);
+    if (!scheduleName.trim() || !scheduleClass || !scheduleTerm.trim() || !scheduleSession.trim()
+      || !Number.isFinite(amount) || amount <= 0) {
+      setFinanceError('Enter a fee name, class, term, session, and amount greater than zero.');
+      return;
+    }
+    setFinanceBusy(true);
+    try {
+      await createSchoolFeeSchedule({
+        schoolId: user.schoolId,
+        feeName: scheduleName.trim(),
+        className: scheduleClass,
+        session: scheduleSession.trim(),
+        term: scheduleTerm.trim(),
+        amount,
+        createdBy: user.uid,
+      });
+      setScheduleName('');
+      setScheduleAmount('');
+      await reloadFinance();
+      setFinanceNotice('Fee added to the schedule.');
+    } catch (saveError) {
+      setFinanceError(saveError instanceof Error ? saveError.message : 'Could not add the fee.');
+    } finally {
+      setFinanceBusy(false);
+    }
+  };
+
+  const removeFeeSchedule = async (schedule) => {
+    if (!window.confirm(`Remove ${schedule.fee_name} for ${schedule.class_name}? Existing invoices will remain unchanged.`)) return;
+    setFinanceError('');
+    setFinanceBusy(true);
+    try {
+      await deleteSchoolFeeSchedule(schedule.id);
+      await reloadFinance();
+      setFinanceNotice('Fee removed from the schedule. Existing invoices were not changed.');
+    } catch (removeError) {
+      setFinanceError(removeError instanceof Error ? removeError.message : 'Could not remove the fee.');
+    } finally {
+      setFinanceBusy(false);
+    }
+  };
+
+  const createParentInvoice = async (event) => {
+    event.preventDefault();
+    setFinanceError('');
+    setFinanceNotice('');
+    if (!invoiceParentId || !invoiceSession.trim() || !invoiceTerm.trim()) {
+      setFinanceError('Choose a parent, term, and session for the invoice.');
+      return;
+    }
+    setFinanceBusy(true);
+    try {
+      const invoiceId = await generateSchoolFeeInvoice(invoiceParentId, invoiceSession.trim(), invoiceTerm.trim());
+      const refreshed = await reloadFinance();
+      const invoice = refreshed.invoices.find((item) => item.id === invoiceId);
+      setFinanceNotice(invoice
+        ? `Invoice ${invoice.invoiceNumber} is ready in the parent portal.`
+        : 'The invoice is ready in the parent portal.');
+    } catch (invoiceError) {
+      setFinanceError(invoiceError instanceof Error ? invoiceError.message : 'Could not create the parent invoice.');
+    } finally {
+      setFinanceBusy(false);
+    }
+  };
+
+  const recordOfflinePayment = async (amount, method) => {
+    if (!invoiceForPayment) return;
+    setOfflinePaymentError('');
+    setOfflinePaymentBusy(true);
+    try {
+      const receiptNumber = await recordSchoolFeeInvoicePayment(invoiceForPayment.id, amount, method);
+      await reloadFinance();
+      setFinanceNotice(`Payment recorded. Receipt ${receiptNumber} generated.`);
+      setInvoiceForPayment(null);
+    } catch (paymentError) {
+      setOfflinePaymentError(paymentError instanceof Error ? paymentError.message : 'Could not record the invoice payment.');
+    } finally {
+      setOfflinePaymentBusy(false);
+    }
+  };
+
+  if (user.role !== 'admin') return null;
+  return <>
+    {financeError && <p className="form-alert" role="alert">{financeError}</p>}
+    {liveNotice && <p className="quiet-empty" role="status">{liveNotice}</p>}
+    {financeNotice && <div className="notice-banner" role="status">{financeNotice}<button onClick={() => setFinanceNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
+    <Panel title="Create a fee schedule" className="table-panel school-fee-schedule-panel">
+      <form className="settings-form" onSubmit={createFeeSchedule}>
+        <div className="form-two">
+          <label>Fee name<input value={scheduleName} onChange={(event) => setScheduleName(event.target.value)} placeholder="e.g. Tuition, Uniform, Textbook" maxLength="100" required /></label>
+          <label>Class<select value={scheduleClass} onChange={(event) => setScheduleClass(event.target.value)} required><option value="">Select a class</option>{scheduleClasses.map((schoolClass) => <option key={schoolClass.id} value={classLabel(schoolClass)}>{classLabel(schoolClass)}</option>)}</select></label>
+        </div>
+        <div className="form-three">
+          <label>Session<input value={scheduleSession} onChange={(event) => setScheduleSession(event.target.value)} maxLength="50" required /></label>
+          <label>Term<input value={scheduleTerm} onChange={(event) => setScheduleTerm(event.target.value)} maxLength="50" required /></label>
+          <label>Amount (NGN)<input type="number" min="0.01" step="0.01" value={scheduleAmount} onChange={(event) => setScheduleAmount(event.target.value)} required /></label>
+        </div>
+        <div className="settings-footer"><span>Each fee is applied to every linked child in the selected class.</span><button className="button-primary" type="submit" disabled={financeBusy}>{financeBusy ? 'Saving…' : 'Add fee'}</button></div>
+      </form>
+      <div className="school-fee-schedule-list">
+        <div className="school-fee-schedule-period"><label>Show session<input value={scheduleSession} onChange={(event) => setScheduleSession(event.target.value)} /></label><label>Show term<input value={scheduleTerm} onChange={(event) => setScheduleTerm(event.target.value)} /></label></div>
+        {currentSchedules.length ? currentSchedules.map((schedule) => <div className="list-row" key={schedule.id}><span className="list-icon blue"><Coins size={16} /></span><span className="list-main"><strong>{schedule.fee_name} · {schedule.class_name}</strong><small>{schedule.term} · {schedule.session}</small></span><strong>{money(schedule.amount, 'NGN')}</strong><button className="text-link delete-link" type="button" disabled={financeBusy} onClick={() => removeFeeSchedule(schedule)} aria-label={`Remove ${schedule.fee_name} fee`}><Trash2 size={15} /></button></div>) : <p className="quiet-empty">No fees are set for this term and session.</p>}
+      </div>
+    </Panel>
+    <Panel title="Create a parent invoice" className="table-panel school-fee-invoice-create">
+      <form className="settings-form" onSubmit={createParentInvoice}>
+        <label>Parent / guardian<select value={invoiceParentId} onChange={(event) => setInvoiceParentId(event.target.value)} required><option value="">Select a parent</option>{parentAccounts.map((parent) => <option key={parent.authUid || parent.id} value={parent.authUid || parent.id}>{parent.name} · {parent.studentAdmissionNumbers?.length || (parent.studentAdmissionNumber ? 1 : 0)} linked child(ren)</option>)}</select></label>
+        <div className="form-two"><label>Session<input value={invoiceSession} onChange={(event) => setInvoiceSession(event.target.value)} maxLength="50" required /></label><label>Term<input value={invoiceTerm} onChange={(event) => setInvoiceTerm(event.target.value)} maxLength="50" required /></label></div>
+        <div className="settings-footer"><span>Add fee schedules matching each linked child’s class, term, and session before creating the invoice.</span><button className="button-primary" type="submit" disabled={financeBusy}>{financeBusy ? 'Creating…' : 'Create invoice'}</button></div>
+      </form>
+    </Panel>
+    <Panel title="School fee invoices" className="table-panel school-fee-invoices-panel">
+      {feeInvoices.length ? <div className="school-fee-invoice-list">{feeInvoices.map((invoice) => <article className="school-fee-invoice-row" key={invoice.id}>
+        <header><span><strong>{invoice.parentName} · {invoice.invoiceNumber}</strong><small>{invoice.term} · {invoice.session}</small></span><span className={`status-tag ${invoice.status === 'paid' ? 'status-active' : invoice.status === 'partial' ? 'status-info' : 'status-warning'}`}>{invoice.status}</span></header>
+        <div className="school-fee-invoice-summary"><span>Total <strong>{money(invoice.totalAmount, invoice.currency)}</strong></span><span>Paid <strong>{money(invoice.paidAmount, invoice.currency)}</strong></span><span>Balance <strong>{money(invoice.balance, invoice.currency)}</strong></span></div>
+        <div className="school-fee-invoice-items">{invoice.items.map((item) => <span key={item.id}>{item.studentName} · {item.className} · {item.feeName}: {money(item.amount, invoice.currency)}</span>)}</div>
+        {invoice.pendingPayment && <p className="quiet-empty">A parent checkout is in progress for {money(invoice.pendingPayment.principalAmount, invoice.currency)}.</p>}
+        {invoice.payments.length > 0 && <div className="admin-payment-receipts">{invoice.payments.map((payment) => <div className="list-row" key={payment.id}><span className="list-icon green"><Coins size={16} /></span><span className="list-main"><strong>{payment.receiptNumber} · {money(payment.amount, payment.currency)}</strong><small>{payment.method} · {formattedDate(payment.date)}</small></span><button className="text-link" type="button" onClick={() => onViewReceipt(payment)}>Receipt</button></div>)}</div>}
+        {Number(invoice.balance) > 0 && <button className="button-secondary" type="button" onClick={() => { setOfflinePaymentError(''); setInvoiceForPayment(invoice); }}>Record offline payment</button>}
+      </article>)}</div> : <p className="quiet-empty">No parent invoices have been created yet.</p>}
+    </Panel>
+    {invoiceForPayment && <InvoiceOfflinePaymentDialog invoice={invoiceForPayment} busy={offlinePaymentBusy} error={offlinePaymentError} onClose={() => setInvoiceForPayment(null)} onSave={recordOfflinePayment} />}
+  </>;
+}
+
+function InvoiceOfflinePaymentDialog({ invoice, busy, error, onClose, onSave }) {
+  const [amount, setAmount] = useState(String(invoice.balance));
+  const [method, setMethod] = useState('Cash');
+  const submit = (event) => {
+    event.preventDefault();
+    const value = Number(amount);
+    if (!Number.isFinite(value) || value <= 0 || value > Number(invoice.balance)) return;
+    onSave(value, method);
+  };
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <section className="modal-card invoice-payment-modal" role="dialog" aria-modal="true" aria-labelledby="invoice-payment-title">
+      <header className="modal-header"><div><span className="eyebrow">SCHOOL INVOICE</span><h2 id="invoice-payment-title">Record offline payment</h2></div><button className="icon-button" type="button" onClick={onClose} disabled={busy} aria-label="Close payment dialog"><X size={19} /></button></header>
+      <form className="modal-form" onSubmit={submit}>
+        <p>{invoice.parentName} · {invoice.invoiceNumber}<br />Remaining balance: {money(invoice.balance, invoice.currency)}</p>
+        <label>Amount received<input type="number" min="0.01" max={invoice.balance} step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} required /></label>
+        <label>Payment method<select value={method} onChange={(event) => setMethod(event.target.value)}><option>Cash</option><option>Bank transfer</option><option>POS</option></select></label>
+        <small>Offline payments credit the amount entered in full.</small>
+        {error && <p className="form-alert" role="alert">{error}</p>}
+        <div className="modal-actions"><button type="button" className="button-secondary" onClick={onClose} disabled={busy}>Cancel</button><button className="button-primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Record payment'}</button></div>
+      </form>
+    </section>
+  </div>;
+}
+
+function SchoolPaystackSetup({ workspace, user }) {
+  const [account, setAccount] = useState(null);
+  const [banks, setBanks] = useState([]);
+  const [bankCode, setBankCode] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [verifiedAccount, setVerifiedAccount] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [liveNotice, setLiveNotice] = useState('');
+
+  useEffect(() => {
+    if (!isUuid(user.schoolId)) {
+      setError('Paystack setup requires an active online school account.');
+      setLoading(false);
+      return undefined;
+    }
+    let active = true;
+    let requestInFlight = false;
+    let refreshQueued = false;
+    let banksRequested = false;
+    const load = async () => {
+      if (requestInFlight) {
+        refreshQueued = true;
+        return;
+      }
+      requestInFlight = true;
+      try {
+        const savedAccount = await getSchoolPaystackAccount(user.schoolId);
+        if (!active) return;
+        setAccount(savedAccount);
+        setError('');
+        if (savedAccount?.status !== 'active' && !banksRequested) {
+          banksRequested = true;
+          try {
+            setBanks(await listSchoolPaystackBanks());
+          } catch (bankError) {
+            banksRequested = false;
+            if (active) setError(bankError instanceof Error ? bankError.message : 'Could not load Nigerian banks.');
+          }
+        }
+      } catch (loadError) {
+        if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load the school Paystack account.');
+      } finally {
+        requestInFlight = false;
+        if (active) setLoading(false);
+        if (active && refreshQueued) {
+          refreshQueued = false;
+          window.setTimeout(load, 0);
+        }
+      }
+    };
+    const unsubscribe = subscribeToSchoolPaystackAccount(user.schoolId, load, (status) => {
+      if (status === 'SUBSCRIBED') setLiveNotice('');
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        setLiveNotice('Live account updates are temporarily unavailable; automatic refresh is active.');
+      }
+    });
+    load();
+    const interval = window.setInterval(load, 30000);
+    window.addEventListener('focus', load);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', load);
+      unsubscribe();
+    };
+  }, [user.schoolId]);
+
+  const submitSetup = async (event) => {
+    event.preventDefault();
+    setError('');
+    setNotice('');
+    if (!bankCode || !/^\d{10}$/.test(accountNumber)) {
+      setError('Select a bank and enter its 10-digit account number.');
+      return;
+    }
+    setBusy(verifiedAccount ? 'create' : 'verify');
+    try {
+      if (!verifiedAccount || verifiedAccount.bankCode !== bankCode || verifiedAccount.accountNumber !== accountNumber) {
+        const result = await verifySchoolPaystackBankAccount(bankCode, accountNumber);
+        setVerifiedAccount({ ...result, bankCode, accountNumber });
+        setNotice(`Account verified: ${result.accountName} · ${result.bankName}.`);
+        return;
+      }
+      const result = await createSchoolPaystackSubaccount(bankCode, accountNumber);
+      setAccount(await getSchoolPaystackAccount(user.schoolId));
+      setAccountNumber('');
+      setVerifiedAccount(null);
+      setNotice(result.alreadyConfigured
+        ? 'A Paystack subaccount is already connected to this school.'
+        : 'The school Paystack subaccount was created and connected.');
+    } catch (setupError) {
+      setError(setupError instanceof Error ? setupError.message : 'Could not set up the school Paystack account.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const resetVerification = (change) => {
+    setVerifiedAccount(null);
+    setNotice('');
+    change();
+  };
+
+  return <Panel title="School payout account" className="table-panel school-paystack-setup">
+    {loading ? <p className="quiet-empty">Checking Paystack account…</p>
+      : account?.status === 'active' ? <div className="school-paystack-connected">
+        <span className="status-tag status-active">Connected</span>
+        <p><strong>{account.account_name || workspace.profile.schoolName}</strong>
+          {account.settlement_bank_name && <> · {account.settlement_bank_name}</>}
+          {account.account_number_last4 && <> · account ending {account.account_number_last4}</>}</p>
+        <small>Subaccount code: {account.subaccount_code}</small>
+      </div>
+        : account?.status === 'creating' ? <p className="quiet-empty" role="status">Paystack subaccount setup is pending. Do not retry yet; contact support if the status does not update, to avoid creating a duplicate payout account.</p>
+          : <form className="settings-form" onSubmit={submitSetup}>
+            <p className="quiet-empty">Enter the school’s settlement account. Edu-Meet verifies it with Paystack and creates the school subaccount automatically. The full account number is not stored in Edu-Meet.</p>
+            <div className="form-two">
+              <label>Settlement bank<select value={bankCode} onChange={(event) => resetVerification(() => setBankCode(event.target.value))} required>
+                <option value="">Select a bank</option>
+                {banks.slice().sort((first, second) => first.name.localeCompare(second.name)).map((bank) => <option value={bank.code} key={bank.code}>{bank.name}</option>)}
+              </select></label>
+              <label>Account number<input type="text" inputMode="numeric" autoComplete="off" maxLength="10" pattern="[0-9]{10}" value={accountNumber} onChange={(event) => resetVerification(() => setAccountNumber(event.target.value.replace(/\D/g, '').slice(0, 10)))} placeholder="10-digit account number" required /></label>
+            </div>
+            {verifiedAccount && <p className="notice-banner" role="status">Verified account holder: <strong>{verifiedAccount.accountName}</strong> at {verifiedAccount.bankName}.</p>}
+            {notice && <p className="notice-banner" role="status">{notice}</p>}
+            <div className="settings-footer">
+              <span>Subaccount creation is handled securely by the payment service.</span>
+              <button className="button-primary" type="submit" disabled={busy || !banks.length}>
+                {busy === 'verify' ? 'Verifying account…' : busy === 'create' ? 'Creating subaccount…' : verifiedAccount ? 'Create subaccount' : 'Verify bank account'}
+              </button>
+            </div>
+            {account?.status === 'failed' && <p className="quiet-empty">The previous setup attempt failed. Check the bank details and try again.</p>}
+          </form>}
+    {error && <p className="form-alert" role="alert">{error}</p>}
+    {liveNotice && <p className="quiet-empty" role="status">{liveNotice}</p>}
+  </Panel>;
+}
+
+function FinancePage({ workspace, user, onAdd, onSavePricing, onViewReceipt }) {
   const [pricingError, setPricingError] = useState('');
   const [pricingBusy, setPricingBusy] = useState(false);
+  const [schoolFeeData, setSchoolFeeData] = useState({ schedules: [], invoices: [] });
   const month = todayKey().slice(0, 7);
-  const payments = workspace.payments.filter((item) => item.date?.startsWith(month));
-  const total = payments.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const invoicePayments = schoolFeeData.invoices.flatMap((invoice) => invoice.payments || []);
+  const allPayments = [...workspace.payments, ...invoicePayments];
+  const payments = allPayments.filter((item) => item.date?.startsWith(month));
+  const total = payments.reduce((sum, item) => sum + Number(item.principalAmount ?? item.amount ?? 0), 0);
   const savePricing = async (event) => {
     event.preventDefault();
     setPricingError('');
@@ -3263,9 +4028,14 @@ function FinancePage({ workspace, user, onAdd, onSavePricing }) {
   };
   return <>
     <PageHeading eyebrow="SCHOOL OPERATIONS" title="Finance" description="Review recorded payments and keep fee activity organized." actions={<PrimaryButton onClick={() => onAdd('payment')}>Record payment</PrimaryButton>} />
-    <div className="metric-grid compact-metrics"><MetricCard label="Collected this month" value={money(total, workspace.profile.currency)} note={`${payments.length} recorded payments`} icon={Coins} tone="green" /><MetricCard label="Fee records" value={workspace.feeCharges.length} note="Assigned to students" icon={ClipboardCheck} tone="blue" /><MetricCard label="Students" value={workspace.students.length} note="In your school register" icon={Users} tone="amber" /></div>
-    {user.role === 'admin' && <Panel title="Student access pricing" className="table-panel student-access-pricing"><p className="panel-description">Set the ID-card price (one-time per student) and result-viewing price (per term). Student access buttons are demo-only; no real payment is processed.</p><form className="settings-form" onSubmit={savePricing}><div className="form-two"><label>ID card price ({workspace.profile.currency || 'NGN'})<input name="idCardPrice" type="number" min="0" step="0.01" defaultValue={workspace.profile.idCardPrice ?? 0} required /></label><label>Result access price per term ({workspace.profile.currency || 'NGN'})<input name="resultAccessPrice" type="number" min="0" step="0.01" defaultValue={workspace.profile.resultAccessPrice ?? 0} required /></label></div>{pricingError && <p className="form-alert" role="alert">{pricingError}</p>}<div className="settings-footer"><span>Zero means the feature is free.</span><button className="button-primary" type="submit" disabled={pricingBusy}>{pricingBusy ? 'Saving…' : 'Save access prices'}</button></div></form></Panel>}
-    <Panel title="Recent payments" className="table-panel">{workspace.payments.length ? <PeopleTable headings={['Payer', 'Fee category', 'Date', 'Amount', 'Status']} rows={workspace.payments.slice().sort((a, b) => b.date.localeCompare(a.date)).map((item) => [item.payerName, item.category, formattedDate(item.date), money(item.amount, workspace.profile.currency), <span className="status-tag status-active">Recorded</span>])} /> : <EmptyState title="No payments recorded" text="Record a payment to start tracking fees collected by your school." action="Record a payment" onClick={() => onAdd('payment')} />}</Panel>
+    {allPayments.some((payment) => payment.receiptNumber) && <Panel title="Payment receipts" className="table-panel"><div className="admin-payment-receipts">{allPayments.filter((payment) => payment.receiptNumber).slice().sort((first, second) => String(second.date || '').localeCompare(String(first.date || ''))).map((payment) => <div className="list-row" key={payment.id}><span className="list-icon green"><Coins size={16} /></span><span className="list-main"><strong>{payment.receiptNumber} · {payment.parentName || payment.payerName}</strong><small>{payment.studentName || 'Parent account'} · {payment.category} · {formattedDate(payment.date)} · {money(payment.amount, payment.currency || workspace.profile.currency)}</small></span><button className="text-link" type="button" onClick={() => onViewReceipt(payment)}>View / print</button></div>)}</div></Panel>}
+    <div className="metric-grid compact-metrics"><MetricCard label="Collected this month" value={money(total, workspace.profile.currency)} note={`${payments.length} recorded payments`} icon={Coins} tone="green" /><MetricCard label="Fee schedules" value={schoolFeeData.schedules.length} note="Class-specific fees" icon={ClipboardCheck} tone="blue" /><MetricCard label="Students" value={workspace.students.length} note="In your school register" icon={Users} tone="amber" /></div>
+    {user.role === 'admin' && <SchoolPaystackSetup workspace={workspace} user={user} />}
+    <SchoolFeeManagement workspace={workspace} user={user} onViewReceipt={onViewReceipt} onDataLoaded={(schedules, invoices) => setSchoolFeeData({ schedules, invoices })} />
+    {user.role === 'admin' && <>
+      <Panel title="Student access pricing" className="table-panel student-access-pricing"><form className="settings-form" onSubmit={savePricing}><div className="form-two"><label>School ID-card fee (NGN)<input name="idCardPrice" type="number" min="0" step="0.01" defaultValue={workspace.profile.idCardPrice ?? 0} required /></label><label>School fee per result (NGN)<input name="resultAccessPrice" type="number" min="0" step="0.01" defaultValue={workspace.profile.resultAccessPrice ?? 0} required /></label></div>{pricingError && <p className="form-alert" role="alert">{pricingError}</p>}<div className="settings-footer"><span>Set a school fee of zero to collect no school portion.</span><button className="button-primary" type="submit" disabled={pricingBusy}>{pricingBusy ? 'Saving…' : 'Save access prices'}</button></div></form></Panel>
+    </>}
+    <Panel title="Recent payments" className="table-panel">{allPayments.length ? <PeopleTable headings={['Payer', 'Fee category', 'Date', 'Amount', 'Status']} rows={allPayments.slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map((item) => [item.payerName, item.category, formattedDate(item.date), money(item.amount, item.currency || workspace.profile.currency), <span className="status-tag status-active">Recorded</span>])} /> : <EmptyState title="No payments recorded" text="Record a payment to start tracking fees collected by your school." action="Record payment" onClick={() => onAdd('payment')} />}</Panel>
   </>;
 }
 function ReportsPage({ workspace }) { const records = workspace.attendance.filter((item) => item.kind !== 'staff' && item.kind !== 'classroom' && item.date.startsWith(todayKey().slice(0, 7))); const present = records.filter((item) => ['Present', 'Late'].includes(item.status)).length; const percent = records.length ? Math.round((present / records.length) * 100) : 0; const paid = workspace.payments.reduce((sum, item) => sum + Number(item.amount || 0), 0); return <><PageHeading eyebrow="SCHOOL INSIGHTS" title="Reports" description="A clear view of school activity recorded in this workspace." actions={<span className="live-pill"><i /> LIVE SUMMARY</span>} /><div className="report-grid"><Panel title="Attendance summary" className="report-panel"><div className="report-highlight"><span className="chart-kicker">THIS MONTH</span><strong>{records.length ? `${percent}%` : '"'}</strong><small>{records.length ? `${present} present or late records out of ${records.length}` : 'Attendance data will appear once recorded.'}</small></div><div className="bar-list"><div><span>Present / late</span><div><i style={{ width: `${percent}%` }} /></div><strong>{present}</strong></div><div><span>Absent</span><div><i className="bar-red" style={{ width: `${records.length ? 100 - percent : 0}%` }} /></div><strong>{records.filter((item) => item.status === 'Absent').length}</strong></div></div></Panel><Panel title="School register" className="report-panel"><div className="report-stat-list"><div><span><GraduationCap size={17} /> Students</span><strong>{workspace.students.length}</strong></div><div><span><Users size={17} /> Staff</span><strong>{workspace.staff.length}</strong></div><div><span><BookOpen size={17} /> Classes</span><strong>{workspace.classes.length}</strong></div><div><span><Coins size={17} /> Fees collected</span><strong>{money(paid, workspace.profile.currency)}</strong></div></div></Panel></div></>; }
@@ -3688,7 +4458,7 @@ const FORM_CONFIG = {
   parent: { title: 'Add a parent / guardian', submit: 'Add parent', fields: [['name', 'Parent / guardian name', 'Full name'], ['email', 'Email address', 'name@example.com', 'email'], ['phone', 'Phone number', 'Optional'], ['studentAdmissionNumbers', 'Link children in this school', 'Select one or more students', 'multiStudent'], ['password', 'Temporary password', 'At least 8 characters', 'password']] },
   class: { title: 'Add a class', submit: 'Create class', fields: [['stage', 'School section', 'Select a section', 'select', ['Nursery', 'Primary', 'Junior Secondary', 'Senior Secondary']], ['name', 'Class name', 'Select a class', 'classLevel'], ['track', 'Senior secondary stream', 'Select a stream', 'select', ['Science', 'Art', 'Commercial']], ['arm', 'Arm', 'e.g. A'], ['capacity', 'Class capacity', 'e.g. 30', 'number']] },
   announcement: { title: 'New announcement', submit: 'Post announcement', fields: [['title', 'Announcement title', 'Required'], ['message', 'Message', 'Write the school notice', 'textarea']] },
-  payment: { title: 'Record payment', submit: 'Save payment', fields: [['payerName', 'Payer name', 'Required'], ['amount', 'Amount', 'Numbers only', 'number'], ['category', 'Fee category', 'Tuition, transport, etc.'], ['method', 'Payment method', 'Cash, transfer, POS']] },
+  payment: { title: 'Record payment', submit: 'Save payment', fields: [['parentAuthUid', 'Parent / guardian', 'Select the parent who will receive this receipt', 'paymentParent'], ['payerName', 'Payer name (optional)', 'Defaults to the selected parent'], ['amount', 'Amount', 'Numbers only', 'number'], ['category', 'Fee category', 'Tuition, transport, etc.'], ['method', 'Payment method', 'Cash, transfer, POS']] },
   event: { title: 'Add event or deadline', submit: 'Save event', fields: [['title', 'Event or deadline', 'Required'], ['date', 'Date', '', 'date'], ['type', 'Type', 'Exam, event, holiday, deadline']] },
   period: { title: 'Set day timetable', submit: 'Save day timetable', fields: [] },
   assessment: { title: 'Schedule a test or examination', submit: 'Schedule assessment', fields: [['classId', 'Class', 'Select a class', 'class'], ['kind', 'Assessment type', 'Test', 'select', ['Test', 'Examination', 'Quiz']], ['title', 'Assessment title', 'e.g. Mid-term assessment'], ['subject', 'Subject', 'Select a subject', 'subject'], ['date', 'Date', '', 'date'], ['startTime', 'Start time', '', 'time'], ['durationMinutes', 'Duration (minutes)', 'e.g. 60', 'number']] },
@@ -3808,7 +4578,7 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
     }
   };
 
-  const requiredFields = ['name', 'gender', 'dateOfBirth', 'stateOfOrigin', 'className', 'parentName', 'parentPhone', 'email', 'password', 'stage', 'teacherType', 'amount', 'category', 'payerName', 'date', 'classId', 'subject', 'title', 'startTime', 'endTime'];
+  const requiredFields = ['name', 'gender', 'dateOfBirth', 'stateOfOrigin', 'className', 'parentName', 'parentPhone', 'email', 'password', 'stage', 'teacherType', 'amount', 'category', 'date', 'classId', 'subject', 'title', 'startTime', 'endTime', 'parentAuthUid'];
   return (
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -3927,6 +4697,12 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
               if (type === 'class') {
                 return <label key={name}>{label}<select name={name} defaultValue="" required><option value="" disabled>{placeholder}</option>{availableClasses.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>;
               }
+              if (type === 'paymentParent') {
+                const parents = workspace.staff.filter((member) => member.role === 'parent'
+                  && (member.authUid || member.id)
+                  && String(member.status || 'Active').toLowerCase() === 'active');
+                return <label key={name}>{label}<select name={name} defaultValue="" required><option value="" disabled>{parents.length ? placeholder : 'Add an active parent account first'}</option>{parents.map((parent) => <option key={parent.authUid || parent.id} value={parent.authUid || parent.id}>{parent.name} · {parent.studentAdmissionNumbers?.length || (parent.studentAdmissionNumber ? 1 : 0)} linked student(s)</option>)}</select></label>;
+              }
               if (type === 'classes') {
                 return (
                   <fieldset key={name} className="class-checkbox-field">
@@ -3971,6 +4747,38 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
       </section>
     </div>
   );
+}
+
+function PaymentReceiptDialog({ payment, workspace, onClose }) {
+  return <div className="modal-backdrop payment-receipt-backdrop">
+    <section className="payment-receipt-dialog" role="dialog" aria-modal="true" aria-labelledby="payment-receipt-title">
+      <header className="payment-receipt-dialog-header">
+        <div><span className="eyebrow">PAYMENT RECEIPT</span><h2 id="payment-receipt-title">{payment.receiptNumber}</h2></div>
+        <button className="icon-button" type="button" onClick={onClose} aria-label="Close receipt"><X size={19} /></button>
+      </header>
+      <article className="payment-receipt-print">
+        {workspace.profile.logoDataUri && <img className="payment-receipt-watermark" src={workspace.profile.logoDataUri} alt="" aria-hidden="true" />}
+        <header className="payment-receipt-brand">
+          {workspace.profile.logoDataUri && <img src={workspace.profile.logoDataUri} alt="" />}
+          <div><strong>{schoolDisplayName(workspace)}</strong><small>{workspace.profile.address || workspace.profile.schoolAddress || ''}</small></div>
+        </header>
+        <div className="payment-receipt-title-row"><div><span>OFFICIAL RECEIPT</span><strong>{payment.receiptNumber}</strong></div><span className="status-tag status-active">PAID</span></div>
+        <dl className="payment-receipt-details">
+          <div><dt>Date</dt><dd>{formattedDate(payment.date)}</dd></div>
+          <div><dt>Received from</dt><dd>{payment.payerName}</dd></div>
+          <div><dt>Linked student(s)</dt><dd>{payment.studentName || payment.studentAdmissionNumber || 'Parent account'}</dd></div>
+          {payment.className && <div><dt>Class</dt><dd>{payment.className}</dd></div>}
+          <div><dt>Fee category</dt><dd>{payment.category}</dd></div>
+          <div><dt>Payment method</dt><dd>{payment.method || 'Transfer'}</dd></div>
+          {Number(payment.principalAmount) > 0 && <div><dt>Applied to invoice</dt><dd>{money(payment.principalAmount, payment.currency || workspace.profile.currency)}</dd></div>}
+          {Number(payment.platformFee) > 0 && <div><dt>Edu-Meet transaction fee</dt><dd>{money(payment.platformFee, payment.currency || workspace.profile.currency)}</dd></div>}
+        </dl>
+        <div className="payment-receipt-total"><span>Amount received</span><strong>{money(payment.amount, payment.currency || workspace.profile.currency)}</strong></div>
+        <footer className="payment-receipt-footer">Recorded by {payment.recordedBy || 'School administrator'}</footer>
+      </article>
+      <div className="payment-receipt-actions"><button className="button-secondary" type="button" onClick={onClose}>Close</button><button className="button-primary" type="button" onClick={() => printPage('print-payment-receipt')}><Printer size={16} /> Print receipt</button></div>
+    </section>
+  </div>;
 }
 
 function IdCardDialog({ card, workspace, onClose, onGenerateStudentCredentials }) {
