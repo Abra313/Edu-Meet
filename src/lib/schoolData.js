@@ -16,6 +16,11 @@ const assertSchoolUuid = (schoolId) => {
   }
 };
 const isMissingDemoAccessSchema = (error) => ['PGRST202', 'PGRST205', '42P01'].includes(error?.code);
+const platformRpcError = (error, fallback) => new Error(
+  error?.code === 'PGRST202'
+    ? `${fallback} A required Supabase function is missing from the database schema cache. Apply the migrations with "supabase db push", then reload the page.`
+    : error?.message || fallback
+);
 const isMissingAdminSignatureColumn = (error) => {
   const message = `${error?.message || ''} ${error?.details || ''}`;
   return /admin_signature_url/i.test(message)
@@ -87,6 +92,110 @@ export async function getPlatformAdminDashboard() {
   return data;
 }
 
+export async function getPlatformSchoolDetails(schoolId) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  assertSchoolUuid(schoolId);
+  const { data, error } = await supabase.rpc('get_platform_school_details', {
+    target_school_id: schoolId,
+  });
+  if (error) {
+    if (error.code === '42501') throw new Error('This account is not authorized to view school details.');
+    throw platformRpcError(error, 'Could not load school details.');
+  }
+  if (!data || !data.school || !Array.isArray(data.members) || !Array.isArray(data.transactions)) {
+    throw new Error('The school details response was incomplete.');
+  }
+  return data;
+}
+
+const opportunityFlyerBucket = 'platform-opportunity-flyers';
+const opportunityFlyerUrlCache = new Map();
+const mapOpportunity = async (opportunity) => {
+  const cachedUrl = opportunityFlyerUrlCache.get(opportunity.flyerPath);
+  if (cachedUrl && cachedUrl.expiresAt > Date.now() + 5 * 60 * 1000) {
+    return { ...opportunity, flyerUrl: cachedUrl.url, flyerUrlExpiresAt: cachedUrl.expiresAt };
+  }
+  const { data, error } = await supabase.storage.from(opportunityFlyerBucket)
+    .createSignedUrl(opportunity.flyerPath, 24 * 60 * 60);
+  if (error) throw error;
+  if (!data?.signedUrl) throw new Error('Could not create a secure link for an opportunity flyer.');
+  const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+  opportunityFlyerUrlCache.set(opportunity.flyerPath, { url: data.signedUrl, expiresAt });
+  return {
+    ...opportunity,
+    flyerUrl: data.signedUrl,
+    flyerUrlExpiresAt: expiresAt,
+  };
+};
+
+export async function listOpportunityHubItems() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const { data, error } = await supabase.rpc('list_opportunity_hub_items');
+  if (error) throw platformRpcError(error, 'Could not load opportunities.');
+  if (!Array.isArray(data)) throw new Error('The Opportunity Hub returned an invalid response.');
+  return Promise.all(data.map(mapOpportunity));
+}
+
+export async function publishPlatformOpportunity({ title, description, applyUrl, audienceRoles, flyerFile }) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+  const extension = extensions[flyerFile?.type];
+  if (!extension) throw new Error('Choose a JPEG, PNG, or WebP opportunity flyer.');
+  if (flyerFile.size > 5 * 1024 * 1024) throw new Error('Choose an opportunity flyer smaller than 5 MB.');
+
+  const normalizedTitle = String(title || '').trim();
+  const normalizedDescription = String(description || '').trim();
+  const normalizedAudiences = [...new Set(audienceRoles || [])];
+  let parsedApplyUrl;
+  try {
+    parsedApplyUrl = new URL(String(applyUrl || '').trim());
+  } catch {
+    throw new Error('Enter a valid application link beginning with http:// or https://.');
+  }
+  if (!normalizedTitle || normalizedTitle.length > 150) throw new Error('Enter an opportunity title of 1 to 150 characters.');
+  if (!normalizedDescription || normalizedDescription.length > 5000) throw new Error('Enter a description of 1 to 5000 characters.');
+  if (!['http:', 'https:'].includes(parsedApplyUrl.protocol)) throw new Error('Application links must use http:// or https://.');
+  if (!normalizedAudiences.length || normalizedAudiences.some((role) => !['school_admin', 'staff', 'parent', 'student'].includes(role))) {
+    throw new Error('Select at least one valid opportunity audience.');
+  }
+
+  const { data: authData, error: authError } = await supabase.auth.getUser();
+  if (authError) throw authError;
+  if (!authData.user) throw new Error('Sign in as a platform administrator to publish opportunities.');
+  const flyerPath = `${authData.user.id}/${crypto.randomUUID()}.${extension}`;
+  const { error: uploadError } = await supabase.storage.from(opportunityFlyerBucket).upload(flyerPath, flyerFile, {
+    contentType: flyerFile.type,
+    upsert: false,
+  });
+  if (uploadError) throw uploadError;
+
+  let published;
+  try {
+    const { data, error } = await supabase.rpc('publish_platform_opportunity', {
+      target_title: normalizedTitle,
+      target_description: normalizedDescription,
+      target_flyer_path: flyerPath,
+      target_apply_url: parsedApplyUrl.toString(),
+      target_audience_roles: normalizedAudiences,
+    });
+    if (error) throw error;
+    published = data;
+  } catch (error) {
+    const message = error?.code === 'PGRST202'
+      ? platformRpcError(error, 'Could not publish the opportunity.').message
+      : error instanceof Error ? error.message : 'Could not publish the opportunity.';
+    const { error: cleanupError } = await supabase.storage.from(opportunityFlyerBucket).remove([flyerPath]);
+    if (cleanupError) {
+      throw new Error(`${message} The uploaded flyer could not be removed: ${cleanupError.message}`);
+    }
+    throw new Error(message);
+  }
+  if (!published || !published.id || published.flyerPath !== flyerPath) {
+    throw new Error('The published opportunity response was incomplete.');
+  }
+  return mapOpportunity(published);
+}
+
 export async function deleteInactivePlatformSchool(schoolId) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
   assertSchoolUuid(schoolId);
@@ -114,7 +223,7 @@ export async function setPlatformSchoolStatus(schoolId, status, reason = '') {
 export async function listPlatformUsers() {
   if (!supabase) throw new Error('Secure account storage is not configured.');
   const { data, error } = await supabase.rpc('list_platform_users');
-  if (error) throw new Error(error.message || 'Could not load platform users.');
+  if (error) throw platformRpcError(error, 'Could not load platform users.');
   return Array.isArray(data) ? data : [];
 }
 
@@ -140,14 +249,14 @@ export async function setPlatformAdmin(userId, enabled) {
 export async function listPlatformAuditLogs(limit = 100) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
   const { data, error } = await supabase.rpc('list_platform_audit_logs', { limit_count: limit });
-  if (error) throw new Error(error.message || 'Could not load audit logs.');
+  if (error) throw platformRpcError(error, 'Could not load audit logs.');
   return Array.isArray(data) ? data : [];
 }
 
 export async function getPlatformSettings() {
   if (!supabase) throw new Error('Secure account storage is not configured.');
   const { data, error } = await supabase.rpc('get_platform_settings');
-  if (error) throw new Error(error.message || 'Could not load platform settings.');
+  if (error) throw platformRpcError(error, 'Could not load platform settings.');
   return data && typeof data === 'object' ? data : {};
 }
 

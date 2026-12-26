@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Activity, ArrowLeft, ArrowRight, Bell, BookOpen, CalendarDays, Check, ChevronDown, Download,
+  Activity, ArrowLeft, ArrowRight, Bell, BookOpen, BriefcaseBusiness, CalendarDays, Check, ChevronDown, Download,
   CircleHelp, ClipboardCheck, Coins, CreditCard, GraduationCap, LayoutDashboard, LogOut, Menu, Plus,
   Eye, EyeOff, MessageCircle, Printer, School, Search, Send, Settings, Shield, Sparkles, Trash2, Users, X,
 } from 'lucide-react';
 import LandingPage from './LandingPage.jsx';
 import { supabase, supabaseConfigured } from './lib/supabase.js';
-import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, listParentPaymentReceipts, markSchoolNotificationRead, generateStudentLoginCredentials, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, countPendingStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listMyPaidAccessGrants, listMyPublishedResultScopes, initializeStudentAccessPayment, verifyStudentAccessPayment, listSchoolFeeSchedules, createSchoolFeeSchedule, deleteSchoolFeeSchedule, generateSchoolFeeInvoice, listSchoolFeeInvoices, recordSchoolFeeInvoicePayment, initializeSchoolFeeInvoicePayment, verifySchoolFeeInvoicePayment, listSchoolPaystackBanks, verifySchoolPaystackBankAccount, createSchoolPaystackSubaccount, getSchoolPaystackAccount, subscribeToSchoolFinanceUpdates, subscribeToSchoolPaystackAccount, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, deleteInactivePlatformSchool, setPlatformSchoolStatus, listPlatformUsers, setPlatformUserStatus, setPlatformAdmin, listPlatformAuditLogs, getPlatformSettings, updatePlatformSetting, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
+import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, listParentPaymentReceipts, markSchoolNotificationRead, generateStudentLoginCredentials, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, countPendingStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listMyPaidAccessGrants, listMyPublishedResultScopes, initializeStudentAccessPayment, verifyStudentAccessPayment, listSchoolFeeSchedules, createSchoolFeeSchedule, deleteSchoolFeeSchedule, generateSchoolFeeInvoice, listSchoolFeeInvoices, recordSchoolFeeInvoicePayment, initializeSchoolFeeInvoicePayment, verifySchoolFeeInvoicePayment, listSchoolPaystackBanks, verifySchoolPaystackBankAccount, createSchoolPaystackSubaccount, getSchoolPaystackAccount, subscribeToSchoolFinanceUpdates, subscribeToSchoolPaystackAccount, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, getPlatformSchoolDetails, deleteInactivePlatformSchool, setPlatformSchoolStatus, listPlatformUsers, setPlatformUserStatus, setPlatformAdmin, listPlatformAuditLogs, getPlatformSettings, updatePlatformSetting, listOpportunityHubItems, publishPlatformOpportunity, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
 import { clearPendingWorkspaceSync, deletePendingSyncOperation, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
 import { getBrowserInstallPrompt } from './lib/pwa.js';
 import { readFileAsDataUrl, removeSignatureBackground } from './lib/signatureImage.js';
+import { validateCbtQuestions } from './lib/cbtQuestions.js';
 
 const KEYS = {
   session: '@edu-meet/session',
@@ -81,6 +82,7 @@ const EMPTY_WORKSPACE = {
 };
 const NAVIGATION = [
   { id: 'home', label: 'Home', icon: LayoutDashboard },
+  { id: 'opportunity-hub', label: 'Opportunity Hub', icon: BriefcaseBusiness },
   { id: 'ai-companion', label: 'My AI Companion', icon: Sparkles },
   { id: 'calendar', label: 'Calendar', icon: CalendarDays },
   { id: 'people', label: 'People', icon: Users },
@@ -345,6 +347,9 @@ function App() {
   const [notice, setNotice] = useState('');
   const [notificationStates, setNotificationStates] = useState({});
   const [notificationBusy, setNotificationBusy] = useState({});
+  const [opportunities, setOpportunities] = useState([]);
+  const [opportunitiesLoading, setOpportunitiesLoading] = useState(false);
+  const [opportunitiesError, setOpportunitiesError] = useState('');
   const [pendingResultCount, setPendingResultCount] = useState(0);
   const [paidAccessGrants, setPaidAccessGrants] = useState([]);
   const [accessStatusLoading, setAccessStatusLoading] = useState(false);
@@ -440,6 +445,55 @@ function App() {
       .catch((error) => { if (active) setNotice(`Could not load notifications. ${error instanceof Error ? error.message : 'Please try again.'}`); });
     return () => { active = false; };
   }, [user?.uid, user?.schoolId]);
+
+  useEffect(() => {
+    if (!user) {
+      setOpportunities([]);
+      setOpportunitiesError('');
+      setOpportunitiesLoading(false);
+      return undefined;
+    }
+    if (!onlineState) {
+      setOpportunitiesError('Connect to the internet to refresh Opportunity Hub.');
+      setOpportunitiesLoading(false);
+      return undefined;
+    }
+    if (!supabaseConfigured || !supabase) {
+      setOpportunitiesError('Opportunity Hub requires secure account storage.');
+      setOpportunitiesLoading(false);
+      return undefined;
+    }
+
+    let active = true;
+    let requestInFlight = false;
+    const refreshOpportunities = () => {
+      if (requestInFlight) return;
+      requestInFlight = true;
+      setOpportunitiesLoading(true);
+      listOpportunityHubItems()
+        .then((items) => {
+          if (active) {
+            setOpportunities(items);
+            setOpportunitiesError('');
+          }
+        })
+        .catch((error) => {
+          if (active) setOpportunitiesError(error instanceof Error ? error.message : 'Could not load opportunities.');
+        })
+        .finally(() => {
+          requestInFlight = false;
+          if (active) setOpportunitiesLoading(false);
+        });
+    };
+    refreshOpportunities();
+    const interval = window.setInterval(refreshOpportunities, 300000);
+    window.addEventListener('focus', refreshOpportunities);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshOpportunities);
+    };
+  }, [user?.uid, user?.role, onlineState]);
 
   useEffect(() => {
     if (!user || user.role !== 'admin') {
@@ -800,6 +854,14 @@ function App() {
     setPasswordRecovery(false);
   };
 
+  const handlePublishOpportunity = async (opportunity) => {
+    if (user?.role !== 'super-admin') throw new Error('Only platform administrators can publish opportunities.');
+    const published = await publishPlatformOpportunity(opportunity);
+    setOpportunities((current) => [published, ...current.filter((item) => item.id !== published.id)]);
+    setOpportunitiesError('');
+    return published;
+  };
+
   const handleAuth = async (event) => {
     event.preventDefault();
     setAuthError('');
@@ -943,6 +1005,7 @@ function App() {
     if (user.role === 'admin') return NAVIGATION.filter((item) => item.id !== 'ai-companion');
     if (user.role === 'super-admin') return [
       NAVIGATION[0],
+      NAVIGATION[1],
       { id: 'access', label: 'Schools', icon: School },
       { id: 'platform-users', label: 'Users', icon: Users },
       { id: 'platform-audit', label: 'Audit logs', icon: Activity },
@@ -950,11 +1013,11 @@ function App() {
     ];
     if (user.role === 'teacher') {
       const teacherType = user.teacherProfile?.teacherType;
-      return NAVIGATION.filter((item) => ['home', 'calendar', 'people', 'attendance', 'schedule', 'scheme', 'results', 'cbt', 'updates', 'settings'].includes(item.id)
+      return NAVIGATION.filter((item) => ['home', 'opportunity-hub', 'calendar', 'people', 'attendance', 'schedule', 'scheme', 'results', 'cbt', 'updates', 'settings'].includes(item.id)
         && (item.id !== 'results' || teacherType === 'class'));
     }
-    if (user.role === 'student') return NAVIGATION.filter((item) => ['home', 'ai-companion', 'calendar', 'schedule', 'scheme', 'results', 'attendance', 'cbt', 'updates', 'settings'].includes(item.id));
-    return NAVIGATION.filter((item) => ['home', 'calendar', 'results', 'updates', 'attendance', 'settings'].includes(item.id));
+    if (user.role === 'student') return NAVIGATION.filter((item) => ['home', 'opportunity-hub', 'ai-companion', 'calendar', 'schedule', 'scheme', 'results', 'attendance', 'cbt', 'updates', 'settings'].includes(item.id));
+    return NAVIGATION.filter((item) => ['home', 'opportunity-hub', 'calendar', 'results', 'updates', 'attendance', 'settings'].includes(item.id));
   }, [user]);
 
   const navigate = (page) => {
@@ -1269,18 +1332,7 @@ function App() {
       if (!values.classId || !values.title.trim() || !values.date || !values.subject.trim()) throw new Error('Complete the CBT exam details.');
       const teacher = workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
       if (!teacher?.classIds?.includes(values.classId)) throw new Error('You can only create CBT exams for your assigned classes.');
-      const questions = values.questions.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line, index) => {
-        const [text, ...fields] = line.split('|').map((field) => field.trim());
-        if (fields.length !== 5 || !text || fields.some((field) => !field)) {
-          throw new Error(`Question ${index + 1} needs a question, four options, and a correct option number (1-4), separated by |.`);
-        }
-        const correctAnswer = Number(fields[4]) - 1;
-        if (!Number.isInteger(correctAnswer) || correctAnswer < 0 || correctAnswer > 3) {
-          throw new Error(`Question ${index + 1} must use a correct option number from 1 to 4.`);
-        }
-        return { text, options: fields.slice(0, 4), correctAnswer };
-      });
-      if (!questions.length) throw new Error('Add at least one multiple-choice question.');
+      const questions = validateCbtQuestions(values.questions);
       const schoolClass = workspace.classes.find((item) => item.id === values.classId);
       updated.cbtExams = [...workspace.cbtExams, {
         id, classId: values.classId, className: classLabel(schoolClass || {}),
@@ -1622,7 +1674,7 @@ function App() {
         <div className="school-switcher"><span className="school-avatar">{workspace.profile.logoDataUri ? <img src={workspace.profile.logoDataUri} alt={`${schoolName} logo`} /> : <School size={17} />}</span><span className="switcher-text"><strong>{schoolName}</strong><small>{readableRole(user.role)} workspace</small></span><ChevronDown size={16} /></div>
         <nav className="main-nav" aria-label="Main navigation">
           <span className="nav-caption">WORKSPACE</span>
-          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && unreadNotificationCount > 0 && <span className="nav-count">{unreadNotificationCount}</span>}{id === 'results' && user.role === 'admin' && pendingResultCount > 0 && <span className="nav-count">{pendingResultCount > 99 ? '99+' : pendingResultCount}</span>}</button>)}
+          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && unreadNotificationCount > 0 && <span className="nav-count">{unreadNotificationCount}</span>}{id === 'results' && user.role === 'admin' && pendingResultCount > 0 && <span className="nav-count">{pendingResultCount > 99 ? '99+' : pendingResultCount}</span>}{id === 'opportunity-hub' && opportunities.length > 0 && <span className="nav-count" aria-label={`${opportunities.length} available opportunities`}>{opportunities.length > 99 ? '99+' : opportunities.length}</span>}</button>)}
         </nav>
         <div className="sidebar-bottom"><button className="user-card" onClick={signOut}><span className="user-avatar">{user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : user.name?.slice(0, 1) || 'E'}</span><span className="user-label"><strong>{user.name}</strong><small>{readableRole(user.role)}</small></span><LogOut size={17} /></button></div>
       </aside>
@@ -1632,6 +1684,7 @@ function App() {
         <div className="page-scroll"><div className="page-content">
           {!onlineState && <div className="offline-status-banner" role="status"><span><i /> Offline mode</span><small>Cached school records remain available. Pending changes will sync automatically.</small></div>}
           {notice && <div className="notice-banner"><Check size={16} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
+          {activePage === 'opportunity-hub' && <OpportunityHubPage user={user} opportunities={opportunities} loading={opportunitiesLoading} error={opportunitiesError} onPublish={handlePublishOpportunity} />}
           {activePage === 'home' && (user.role === 'super-admin'
             ? <SuperAdminDashboard onNavigate={navigate} />
             : <HomePage user={user} workspace={visibleWorkspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} onStudentIdCard={openStudentIdCard} onParentIdCard={openParentIdCard} onViewPaymentReceipt={setSelectedPaymentReceipt} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={paidAccessGrants} accessBusy={accessPaymentBusy === 'id_card'} />)}
@@ -1797,6 +1850,7 @@ function SuperAdminDashboard({ showAllSchools = false, onNavigate }) {
   const [reloadKey, setReloadKey] = useState(0);
   const [deletingSchoolId, setDeletingSchoolId] = useState('');
   const [changingSchoolId, setChangingSchoolId] = useState('');
+  const [selectedSchool, setSelectedSchool] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -1918,7 +1972,7 @@ function SuperAdminDashboard({ showAllSchools = false, onNavigate }) {
         const changing = changingSchoolId === school.id;
         const suspended = String(school.status || '').trim().toLowerCase() === 'suspended';
         return <tr key={school.id}>
-          <td><span className="person-cell"><i className="table-avatar avatar-blue">{String(school.name || 'S').slice(0, 1)}</i><strong>{school.name || 'Unnamed school'}</strong></span></td>
+          <td><span className="person-cell"><i className="table-avatar avatar-blue">{String(school.name || 'S').slice(0, 1)}</i><strong>{school.name || 'Unnamed school'}</strong></span><button className="text-link platform-school-open" type="button" onClick={() => setSelectedSchool(school)}>View school details</button></td>
           <td>{school.schoolCode || '-'}</td>
           {showAllSchools && <td>{[school.city, school.state, school.country].filter(Boolean).join(', ') || '-'}</td>}
           {showAllSchools && <td>{school.subscriptionStatus || 'None'}</td>}
@@ -1936,6 +1990,176 @@ function SuperAdminDashboard({ showAllSchools = false, onNavigate }) {
         </tr>;
       })}</tbody></table></div>}
     </Panel>
+    {selectedSchool && <PlatformSchoolDetailsModal school={selectedSchool} onClose={() => setSelectedSchool(null)} />}
+  </>;
+}
+
+function PlatformSchoolDetailsModal({ school, onClose }) {
+  const [details, setDetails] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    getPlatformSchoolDetails(school.id)
+      .then((result) => { if (active) setDetails(result); })
+      .catch((loadError) => { if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load school details.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [school.id]);
+
+  const schoolData = details?.school || school;
+  const counts = details?.counts || {};
+  const currency = schoolData.currency || 'NGN';
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <section className="modal-card platform-school-modal" role="dialog" aria-modal="true" aria-labelledby="platform-school-title">
+      <header className="modal-header">
+        <div><span className="eyebrow">REGISTERED SCHOOL</span><h2 id="platform-school-title">{schoolData.name || 'School details'}</h2></div>
+        <button className="icon-button" type="button" onClick={onClose} aria-label="Close school details"><X size={19} /></button>
+      </header>
+      <div className="platform-school-content">
+        {loading ? <p className="quiet-empty">Loading school profile, members, and transactions…</p> : error ? <div className="notice-banner" role="alert">{error}</div> : <>
+          <div className="platform-school-profile">
+            <div><small>School code</small><strong>{schoolData.schoolCode || '-'}</strong></div>
+            <div><small>Contact email</small><strong>{schoolData.email || '-'}</strong></div>
+            <div><small>Phone</small><strong>{schoolData.phone || '-'}</strong></div>
+            <div><small>Location</small><strong>{[schoolData.address, schoolData.city, schoolData.state, schoolData.country].filter(Boolean).join(', ') || '-'}</strong></div>
+            <div><small>Website</small><strong>{schoolData.website || '-'}</strong></div>
+            <div><small>School type</small><strong>{schoolData.schoolType || '-'}</strong></div>
+            <div><small>Registered</small><strong>{schoolData.createdAt ? new Date(schoolData.createdAt).toLocaleDateString() : '-'}</strong></div>
+            {schoolData.motto && <div><small>Motto</small><strong>{schoolData.motto}</strong></div>}
+          </div>
+          <div className="platform-school-metrics">
+            <MetricCard label="Staff" value={Number(counts.staff || 0).toLocaleString()} note={`${Number(counts.schoolAdmins || 0)} administrators · ${Number(counts.teachers || 0)} teachers`} icon={Users} tone="green" />
+            <MetricCard label="Students" value={Number(counts.students || 0).toLocaleString()} note="Registered student accounts" icon={GraduationCap} tone="amber" />
+            <MetricCard label="Parents" value={Number(counts.parents || 0).toLocaleString()} note="Registered parent accounts" icon={Users} tone="blue" />
+            <MetricCard label="Platform charges" value={money(details.chargeTotal, currency)} note="Collected from recorded paid transactions" icon={Coins} tone="coral" />
+          </div>
+          <section className="platform-school-section">
+            <h3>School member profiles <span>{details.members.length}</span></h3>
+            {details.members.length ? <div className="table-scroll"><table><thead><tr>{['Name', 'Role', 'Email', 'Phone', 'Gender', 'Date of birth', 'Student / staff ID', 'Class', 'Address', 'Status'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>
+              {details.members.map((member) => <tr key={member.id}>
+                <td><strong>{member.name || 'Unnamed user'}</strong></td><td>{member.role || '-'}</td><td>{member.email || '-'}</td><td>{member.phone || '-'}</td>
+                <td>{member.gender || '-'}</td><td>{member.dateOfBirth || '-'}</td><td>{member.admissionNumber || member.staffId || '-'}</td><td>{member.className || '-'}</td><td>{member.address || '-'}</td><td>{member.status || '-'}</td>
+              </tr>)}
+            </tbody></table></div> : <p className="quiet-empty">No member profiles are registered for this school.</p>}
+          </section>
+          <section className="platform-school-section">
+            <h3>Transactions and platform charges <span>{details.transactions.length}</span></h3>
+            {details.transactions.length ? <div className="table-scroll"><table><thead><tr>{['Date', 'Type', 'Account', 'Reference', 'Status', 'Paid amount', 'Platform charge'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>
+              {details.transactions.map((transaction) => <tr key={transaction.id}>
+                <td>{transaction.date ? new Date(transaction.date).toLocaleDateString() : '-'}</td><td>{transaction.category || '-'}</td><td>{transaction.accountName || '-'}</td><td>{transaction.reference || '-'}</td>
+                <td><span className={`status-tag ${transaction.status === 'paid' ? 'status-active' : 'status-pending'}`}>{transaction.status || '-'}</span></td>
+                <td>{money(transaction.amount, transaction.currency || currency)}</td><td>{money(transaction.chargeAmount, transaction.currency || currency)}</td>
+              </tr>)}
+            </tbody></table></div> : <p className="quiet-empty">No transactions have been recorded for this school.</p>}
+          </section>
+        </>}
+      </div>
+    </section>
+  </div>;
+}
+
+function OpportunityHubPage({ user, opportunities, loading, error, onPublish }) {
+  const [audienceRoles, setAudienceRoles] = useState(['school_admin', 'staff', 'parent', 'student']);
+  const [publishing, setPublishing] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [formNotice, setFormNotice] = useState('');
+  const canPublish = user.role === 'super-admin';
+  const audienceOptions = [
+    { value: 'school_admin', label: 'School administrators' },
+    { value: 'staff', label: 'Staff and teachers' },
+    { value: 'parent', label: 'Parents and guardians' },
+    { value: 'student', label: 'Students' },
+  ];
+
+  const toggleAudience = (role) => {
+    setAudienceRoles((current) => current.includes(role)
+      ? current.filter((value) => value !== role)
+      : [...current, role]);
+  };
+
+  const submitOpportunity = async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+    setFormError('');
+    setFormNotice('');
+    if (!audienceRoles.length) {
+      setFormError('Choose at least one audience for this opportunity.');
+      return;
+    }
+
+    setPublishing(true);
+    try {
+      await onPublish({
+        title: formData.get('title'),
+        description: formData.get('description'),
+        applyUrl: formData.get('applyUrl'),
+        audienceRoles,
+        flyerFile: formData.get('flyer'),
+      });
+      form.reset();
+      setAudienceRoles(['school_admin', 'staff', 'parent', 'student']);
+      setFormNotice('Opportunity published. It is now available to the selected roles.');
+    } catch (publishError) {
+      setFormError(publishError instanceof Error ? publishError.message : 'Could not publish the opportunity.');
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const audienceLabel = (role) => audienceOptions.find((option) => option.value === role)?.label || role;
+  return <>
+    <PageHeading
+      eyebrow="EDU-MEET OPPORTUNITY HUB"
+      title="Opportunity Hub"
+      description={`${opportunities.length} published ${opportunities.length === 1 ? 'opportunity' : 'opportunities'} available to you.`}
+    />
+    {canPublish && <Panel title="Publish an opportunity" className="table-panel">
+      <form className="opportunity-publish-form" onSubmit={submitOpportunity}>
+        <label>Opportunity title
+          <input name="title" type="text" maxLength={150} required placeholder="e.g. National STEM Scholarship" />
+        </label>
+        <label>Details
+          <textarea name="description" rows={4} maxLength={5000} required placeholder="Describe who can apply, eligibility, and key dates." />
+        </label>
+        <div className="opportunity-form-row">
+          <label>Application link
+            <input name="applyUrl" type="url" required placeholder="https://example.org/apply" />
+          </label>
+          <label>Flyer (JPEG, PNG, or WebP; up to 5 MB)
+            <input name="flyer" type="file" accept="image/jpeg,image/png,image/webp" required />
+          </label>
+        </div>
+        <fieldset className="opportunity-audiences">
+          <legend>Who should see this opportunity?</legend>
+          <div>{audienceOptions.map((option) => <label key={option.value}>
+            <input type="checkbox" checked={audienceRoles.includes(option.value)} onChange={() => toggleAudience(option.value)} />
+            <span>{option.label}</span>
+          </label>)}</div>
+        </fieldset>
+        {formError && <div className="notice-banner" role="alert">{formError}</div>}
+        {formNotice && <div className="notice-banner" role="status">{formNotice}</div>}
+        <div className="opportunity-form-actions"><button className="button-primary" type="submit" disabled={publishing}>{publishing ? 'Publishing…' : 'Publish opportunity'}</button></div>
+      </form>
+    </Panel>}
+    {error && <div className="notice-banner" role="alert">{error}</div>}
+    {loading && !opportunities.length ? <p className="quiet-empty">Loading opportunities…</p>
+      : opportunities.length ? <div className="opportunity-grid" aria-label="Published opportunities">
+        {opportunities.map((opportunity) => <article className="opportunity-card" key={opportunity.id}>
+          <div className="opportunity-flyer"><img src={opportunity.flyerUrl} alt={`${opportunity.title} flyer`} loading="lazy" /></div>
+          <div className="opportunity-card-content">
+            <div className="opportunity-card-meta"><span>Published</span><time dateTime={opportunity.publishedAt}>{opportunity.publishedAt ? new Date(opportunity.publishedAt).toLocaleDateString() : '-'}</time></div>
+            <h2>{opportunity.title}</h2>
+            <p>{opportunity.description}</p>
+            {canPublish && <div className="opportunity-audience-tags">{(opportunity.audienceRoles || []).map((role) => <span key={role}>{audienceLabel(role)}</span>)}</div>}
+            <a className="button-primary opportunity-apply-link" href={opportunity.applyUrl} target="_blank" rel="noopener noreferrer">Apply now<ArrowRight size={15} /></a>
+          </div>
+        </article>)}
+      </div> : <EmptyState title="No opportunities yet" text={canPublish ? 'Publish an opportunity with a flyer and application link to share it with selected school roles.' : 'Published opportunities for your role will appear here.'} />}
   </>;
 }
 
@@ -3752,11 +3976,21 @@ function CbtPage({ workspace, user, onAdd, onSubmit }) {
     }
   };
   return <>
-    <PageHeading eyebrow="ONLINE ASSESSMENTS" title="CBT exams" description="Teachers create multiple-choice exams; students complete them online and administrators monitor results." actions={canCreate && <PrimaryButton onClick={onAdd}>Create CBT exam</PrimaryButton>} />
+    <PageHeading eyebrow="ONLINE ASSESSMENTS" title="CBT exams" description="Teachers create online exams with optional answer choices. Questions without choices count toward the total but cannot earn points." actions={canCreate && <PrimaryButton onClick={onAdd}>Create CBT exam</PrimaryButton>} />
     {selectedExam ? <Panel title={selectedExam.title} className="table-panel">
       <div className="cbt-exam-meta"><span>{selectedExam.subject}  ·  {selectedExam.className}</span><span>{formattedDate(selectedExam.date)}  ·  {selectedExam.durationMinutes || 'No'} min</span></div>
       {priorAttempt ? <div className="notice-banner"><Check size={16} />You submitted this exam and scored {priorAttempt.score}/{priorAttempt.total_questions}.</div> : <form className="cbt-question-form" onSubmit={submitExam}>
-        {selectedExam.questions.map((question, questionIndex) => <fieldset className="cbt-question" key={`${selectedExam.id}-${questionIndex}`}><legend>{questionIndex + 1}. {question.text}</legend>{question.options.map((option, optionIndex) => <label key={optionIndex}><input type="radio" name={`question-${questionIndex}`} checked={answers[questionIndex] === optionIndex} onChange={() => setAnswers((current) => Object.assign([], current, { [questionIndex]: optionIndex }))} required />{option}</label>)}</fieldset>)}
+        {selectedExam.questions.map((question, questionIndex) => {
+          const availableOptions = (question.options || [])
+            .map((text, optionIndex) => ({ text, optionIndex }))
+            .filter((option) => option.text.trim());
+          return <fieldset className="cbt-question" key={`${selectedExam.id}-${questionIndex}`}>
+            <legend>{questionIndex + 1}. {question.text}</legend>
+            {availableOptions.length
+              ? availableOptions.map(({ text, optionIndex }) => <label key={optionIndex}><input type="radio" name={`question-${questionIndex}`} checked={answers[questionIndex] === optionIndex} onChange={() => setAnswers((current) => Object.assign([], current, { [questionIndex]: optionIndex }))} required />{text}</label>)
+              : <p className="cbt-no-options">This question has no answer choices. It will count toward the total and cannot earn a point.</p>}
+          </fieldset>;
+        })}
         {submitError && <div className="form-alert" role="alert">{submitError}</div>}
         <div className="modal-actions"><button type="button" className="button-secondary" onClick={() => setSelectedExam(null)}>Back to exams</button><button className="button-primary">Submit answers<ArrowRight size={16} /></button></div>
       </form>}
@@ -4695,7 +4929,10 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
       ? existing.map(({ classId, subject, periodType, teacherName, startTime, endTime }) => ({ classId, subject, periodType: periodType || 'Lesson', teacherName, startTime, endTime }))
       : [{ classId: '', subject: '', periodType: 'Lesson', teacherName: '', startTime: '', endTime: '' }];
   });
-  const [cbtQuestions, setCbtQuestions] = useState([{ text: '', options: ['', '', '', ''], correctAnswer: null }]);
+  const [cbtQuestions, setCbtQuestions] = useState([]);
+  const [cbtPdfFile, setCbtPdfFile] = useState(null);
+  const [cbtPdfImporting, setCbtPdfImporting] = useState(false);
+  const [cbtPdfSummary, setCbtPdfSummary] = useState('');
   if (!config) return null;
 
   const teacherProfile = user.role === 'teacher' && workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
@@ -4722,6 +4959,27 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
     setTimetablePeriods(existing.length
       ? existing.map(({ classId, subject, periodType, teacherName, startTime, endTime }) => ({ classId, subject, periodType: periodType || 'Lesson', teacherName, startTime, endTime }))
       : [{ classId: '', subject: '', periodType: 'Lesson', teacherName: '', startTime: '', endTime: '' }]);
+  };
+
+  const importCbtPdf = async () => {
+    if (!cbtPdfFile || cbtPdfImporting) return;
+    setError('');
+    setCbtPdfSummary('');
+    setCbtPdfImporting(true);
+    try {
+      const { extractCbtQuestionsFromPdf } = await import('./lib/cbtPdf.js');
+      const result = await extractCbtQuestionsFromPdf(cbtPdfFile);
+      setCbtQuestions(result.questions);
+      setCbtPdfSummary(
+        `Extracted ${result.questions.length} questions from ${result.pageCount} pages. `
+        + `Answer keys were found for ${result.answerKeyCount}; review every answer before publishing.`
+      );
+    } catch (importError) {
+      setCbtQuestions([]);
+      setError(importError instanceof Error ? importError.message : 'Could not extract questions from this PDF.');
+    } finally {
+      setCbtPdfImporting(false);
+    }
   };
 
   const submit = async (event) => {
@@ -4753,18 +5011,8 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
       }
       if (kind === 'event' && eventFlyer) values.flyerFile = eventFlyer;
       if (kind === 'cbtExam') {
-        if (!cbtQuestions.length) throw new Error('Add at least one question to this exam.');
-        const incompleteIndex = cbtQuestions.findIndex((question) => !question.text.trim()
-          || question.options.some((option) => !option.trim())
-          || question.correctAnswer === null);
-        if (incompleteIndex >= 0) {
-          throw new Error(`Complete the question, all four options, and correct answer for question ${incompleteIndex + 1}.`);
-        }
-        values.questions = cbtQuestions.map((question) => [
-          question.text.trim(),
-          ...question.options.map((option) => option.trim()),
-          question.correctAnswer + 1,
-        ].join(' | ')).join('\n');
+        if (!cbtPdfFile) throw new Error('Upload a text-based PDF exam before publishing.');
+        values.questions = validateCbtQuestions(cbtQuestions);
       }
       if (kind === 'teacher') {
         values.classIds = formData.getAll('classIds');
@@ -4796,16 +5044,62 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
         </header>
         <form className="modal-form" onSubmit={submit}>
           {kind === 'cbtExam' && <div className="cbt-question-editor">
-            <p>Add each question, its four options, and select the correct answer.</p>
-            {cbtQuestions.map((question, questionIndex) => <fieldset className="cbt-editor-card" key={questionIndex}>
-              <legend>Question {questionIndex + 1}</legend>
-              <label className="cbt-editor-stem">Question text<textarea value={question.text} rows="3" onChange={(inputEvent) => setCbtQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, text: inputEvent.target.value } : item))} required /></label>
-              <div className="cbt-editor-options">
-                {question.options.map((option, optionIndex) => <div className="cbt-editor-option" key={optionIndex}><label htmlFor={`cbt-option-${questionIndex}-${optionIndex}`}>Option {String.fromCharCode(65 + optionIndex)}</label><input id={`cbt-option-${questionIndex}-${optionIndex}`} type="text" value={option} onChange={(inputEvent) => setCbtQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, options: item.options.map((value, choiceIndex) => choiceIndex === optionIndex ? inputEvent.target.value : value) } : item))} required /><label className="cbt-correct-choice"><input type="radio" name={`correct-answer-${questionIndex}`} checked={question.correctAnswer === optionIndex} onChange={() => setCbtQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, correctAnswer: optionIndex } : item))} required />Correct answer</label></div>)}
-              </div>
-              {cbtQuestions.length > 1 && <button type="button" className="cbt-remove-question" onClick={() => setCbtQuestions((current) => current.filter((_, index) => index !== questionIndex))}><Trash2 size={14} />Remove question</button>}
-            </fieldset>)}
-            <button type="button" className="button-secondary cbt-add-question" onClick={() => setCbtQuestions((current) => [...current, { text: '', options: ['', '', '', ''], correctAnswer: null }])}><Plus size={15} />Add question</button>
+            <p>Upload a text-based PDF. The extracted questions can be edited here; review every answer before publishing.</p>
+            <label className="cbt-pdf-upload">Exam PDF<input type="file" accept="application/pdf,.pdf" required onChange={(event) => {
+              const file = event.target.files?.[0] || null;
+              if (!file) return;
+              if (file.size > 15 * 1024 * 1024) {
+                setError('Choose a PDF smaller than 15 MB.');
+                setCbtPdfFile(null);
+                event.target.value = '';
+                return;
+              }
+              if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+                setError('Choose a PDF exam file.');
+                setCbtPdfFile(null);
+                event.target.value = '';
+                return;
+              }
+              if (file.type && file.type !== 'application/pdf') {
+                setError('Choose a PDF exam file.');
+                setCbtPdfFile(null);
+                event.target.value = '';
+                return;
+              }
+              setError('');
+              setCbtPdfFile(file);
+              setCbtQuestions([]);
+              setCbtPdfSummary('');
+            }} /></label>
+            <div className="cbt-import-actions">
+              <button type="button" className="button-secondary" onClick={importCbtPdf} disabled={!cbtPdfFile || cbtPdfImporting}>
+                {cbtPdfImporting ? 'Extracting questions...' : 'Extract questions'}
+              </button>
+              {cbtPdfFile && <span>{cbtPdfFile.name}</span>}
+            </div>
+            {cbtPdfSummary && <p className="cbt-import-summary" role="status">{cbtPdfSummary}</p>}
+            {cbtQuestions.map((question, questionIndex) => {
+              const availableOptions = question.options
+                .map((text, optionIndex) => ({ text, optionIndex }))
+                .filter((option) => option.text.trim());
+              return <fieldset className="cbt-editor-card" key={questionIndex}>
+                <legend>Question {questionIndex + 1}</legend>
+                <label className="cbt-editor-stem">Question text<textarea value={question.text} rows="3" onChange={(inputEvent) => setCbtQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, text: inputEvent.target.value } : item))} required /></label>
+                <p className="cbt-answer-instruction">{availableOptions.length ? 'Choose the correct answer' : 'This question has no answer choices and will not earn a point.'}</p>
+                {availableOptions.length > 0 && <div className="cbt-editor-options">
+                  {availableOptions.map(({ text, optionIndex }) => {
+                    const selected = question.correctAnswer === optionIndex;
+                    return <label className={`cbt-answer-card${selected ? ' is-selected' : ''}`} key={optionIndex}>
+                      <input className="cbt-answer-radio" type="radio" name={`correct-answer-${questionIndex}`} checked={selected} onChange={() => setCbtQuestions((current) => current.map((item, index) => index === questionIndex ? { ...item, correctAnswer: optionIndex } : item))} required />
+                      <span className="cbt-answer-letter">{String.fromCharCode(65 + optionIndex)}</span>
+                      <span className="cbt-answer-text">{text}</span>
+                      {selected && <Check className="cbt-answer-check" size={17} aria-hidden="true" />}
+                    </label>;
+                  })}
+                </div>}
+                {cbtQuestions.length > 1 && <button type="button" className="cbt-remove-question" onClick={() => setCbtQuestions((current) => current.filter((_, index) => index !== questionIndex))}><Trash2 size={14} />Remove question</button>}
+              </fieldset>;
+            })}
           </div>}
           <div className="modal-fields">
             {kind === 'event' && <label>Event flyer (optional, JPEG, PNG, or WebP)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => {
