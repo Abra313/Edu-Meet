@@ -21,6 +21,14 @@ const platformRpcError = (error, fallback) => new Error(
     ? `${fallback} A required Supabase function is missing from the database schema cache. Apply the migrations with "supabase db push", then reload the page.`
     : error?.message || fallback
 );
+const cbtRpcErrorMessage = (error, fallback) => {
+  const details = [error?.message, error?.details, error?.hint]
+    .filter((value) => typeof value === 'string' && value.trim());
+  if (error?.code) details.push(`Error code: ${error.code}`);
+  if (details.length) return details.join(' — ');
+  if (typeof error === 'string' && error.trim()) return error;
+  return fallback;
+};
 const isMissingAdminSignatureColumn = (error) => {
   const message = `${error?.message || ''} ${error?.details || ''}`;
   return /admin_signature_url/i.test(message)
@@ -1367,10 +1375,72 @@ export async function updateNotificationState(user, announcementId, action) {
 export async function submitCbtAttempt(examId, answers) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
 
-  const { data, error } = await supabase.rpc('submit_cbt_attempt', {
-    exam_id: examId,
-    answers,
-  });
+  let response;
+  try {
+    response = await supabase.rpc('submit_cbt_attempt', {
+      exam_id: examId,
+      answers,
+    });
+  } catch (error) {
+    throw new Error(cbtRpcErrorMessage(error, 'The database could not submit this CBT exam.'));
+  }
+  const { data, error } = response;
+  if (error) throw new Error(cbtRpcErrorMessage(error, 'The database could not submit this CBT exam.'));
+  if (!data || typeof data !== 'object') {
+    throw new Error('The CBT submission response was incomplete. Reload the page and check your results before submitting again.');
+  }
+  return data;
+}
+
+export async function startCbtAttempt(examId) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+
+  let response;
+  try {
+    response = await supabase.rpc('start_cbt_attempt', {
+      exam_id: examId,
+    });
+  } catch (error) {
+    throw new Error(cbtRpcErrorMessage(error, 'The database could not start this CBT exam.'));
+  }
+  const { data, error } = response;
+  if (error) throw new Error(cbtRpcErrorMessage(error, 'The database could not start this CBT exam.'));
+  if (!data || typeof data.startedAt !== 'string' || typeof data.expiresAt !== 'string') {
+    throw new Error('The CBT start response was incomplete. Reload the page and try again.');
+  }
+  return data;
+}
+
+export async function getMyCbtData() {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+
+  const { data, error } = await supabase.rpc('get_my_cbt_data');
   if (error) throw error;
+  if (!data || !Array.isArray(data.exams) || !Array.isArray(data.attempts)) {
+    throw new Error('The CBT data response is incomplete. Reload the page or contact your administrator.');
+  }
+  return {
+    exams: data.exams,
+    attempts: data.attempts,
+  };
+}
+
+export async function reviewCbtExam(examId, decision) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  if (!['approved', 'rejected'].includes(decision)) throw new Error('Choose approve or reject for this CBT exam.');
+
+  const { data, error } = await supabase.rpc('review_cbt_exam', {
+    target_exam_id: examId,
+    decision,
+  });
+  if (error) {
+    if (error.code === 'PGRST202' || /could not find the function.*review_cbt_exam/i.test(error.message || '')) {
+      throw new Error('The CBT review function is missing from the database schema. Apply the latest Supabase migration with "supabase db push", then reload.');
+    }
+    throw new Error(error.message || 'The database could not review this CBT exam.');
+  }
+  if (!data || data.id !== examId || data.approvalStatus !== decision) {
+    throw new Error('The administrator review was not confirmed. Refresh the CBT page before trying again.');
+  }
   return data;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, ArrowLeft, ArrowRight, Bell, BookOpen, BriefcaseBusiness, CalendarDays, Check, ChevronDown, Download,
   CircleHelp, ClipboardCheck, Coins, CreditCard, GraduationCap, LayoutDashboard, LogOut, Menu, Plus,
@@ -6,11 +6,12 @@ import {
 } from 'lucide-react';
 import LandingPage from './LandingPage.jsx';
 import { supabase, supabaseConfigured } from './lib/supabase.js';
-import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, listParentPaymentReceipts, markSchoolNotificationRead, generateStudentLoginCredentials, submitCbtAttempt, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, countPendingStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listMyPaidAccessGrants, listMyPublishedResultScopes, initializeStudentAccessPayment, verifyStudentAccessPayment, listSchoolFeeSchedules, createSchoolFeeSchedule, deleteSchoolFeeSchedule, generateSchoolFeeInvoice, listSchoolFeeInvoices, recordSchoolFeeInvoicePayment, initializeSchoolFeeInvoicePayment, verifySchoolFeeInvoicePayment, listSchoolPaystackBanks, verifySchoolPaystackBankAccount, createSchoolPaystackSubaccount, getSchoolPaystackAccount, subscribeToSchoolFinanceUpdates, subscribeToSchoolPaystackAccount, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, getPlatformSchoolDetails, deleteInactivePlatformSchool, setPlatformSchoolStatus, listPlatformUsers, setPlatformUserStatus, setPlatformAdmin, listPlatformAuditLogs, getPlatformSettings, updatePlatformSetting, listOpportunityHubItems, publishPlatformOpportunity, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
+import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, listParentPaymentReceipts, markSchoolNotificationRead, generateStudentLoginCredentials, startCbtAttempt, submitCbtAttempt, getMyCbtData, reviewCbtExam, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, countPendingStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listMyPaidAccessGrants, listMyPublishedResultScopes, initializeStudentAccessPayment, verifyStudentAccessPayment, listSchoolFeeSchedules, createSchoolFeeSchedule, deleteSchoolFeeSchedule, generateSchoolFeeInvoice, listSchoolFeeInvoices, recordSchoolFeeInvoicePayment, initializeSchoolFeeInvoicePayment, verifySchoolFeeInvoicePayment, listSchoolPaystackBanks, verifySchoolPaystackBankAccount, createSchoolPaystackSubaccount, getSchoolPaystackAccount, subscribeToSchoolFinanceUpdates, subscribeToSchoolPaystackAccount, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, getPlatformSchoolDetails, deleteInactivePlatformSchool, setPlatformSchoolStatus, listPlatformUsers, setPlatformUserStatus, setPlatformAdmin, listPlatformAuditLogs, getPlatformSettings, updatePlatformSetting, listOpportunityHubItems, publishPlatformOpportunity, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
 import { clearPendingWorkspaceSync, deletePendingSyncOperation, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
 import { getBrowserInstallPrompt } from './lib/pwa.js';
 import { readFileAsDataUrl, removeSignatureBackground } from './lib/signatureImage.js';
 import { validateCbtQuestions } from './lib/cbtQuestions.js';
+import { createCbtAvailabilityEndAt, createCbtScheduledStartAt, getCbtExamAvailability, validateCbtExamDates, validateCbtExamDuration } from './lib/cbtAvailability.js';
 
 const KEYS = {
   session: '@edu-meet/session',
@@ -19,6 +20,8 @@ const KEYS = {
   workspace: '@edu-meet/admin-workspace',
   passwords: '@edu-meet/web-passwords',
 };
+const CBT_CA_MAX_SCORE = 40;
+const CBT_EXAM_MAX_SCORE = 60;
 const CLASS_LEVELS = {
   Nursery: ['Nursery 1', 'Nursery 2', 'Nursery 3'],
   Primary: ['Primary 1', 'Primary 2', 'Primary 3', 'Primary 4', 'Primary 5', 'Primary 6'],
@@ -340,6 +343,7 @@ function App() {
   const [resendBusy, setResendBusy] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [modal, setModal] = useState('');
+  const [editingCbtExam, setEditingCbtExam] = useState(null);
   const [timetableModalDay, setTimetableModalDay] = useState('Monday');
   const [generatedIdCard, setGeneratedIdCard] = useState(null);
   const [selectedPaymentReceipt, setSelectedPaymentReceipt] = useState(null);
@@ -738,6 +742,37 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (!['admin', 'teacher', 'student', 'parent'].includes(user?.role)
+      || !supabase || !isUuid(user?.schoolId)) return undefined;
+    let active = true;
+    let refreshing = false;
+    const refreshCbtData = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        const cbtData = await getMyCbtData();
+        if (active) {
+          setWorkspace((current) => ({
+            ...current,
+            cbtExams: cbtData.exams,
+            cbtAttempts: cbtData.attempts,
+          }));
+        }
+      } catch (error) {
+        if (active) setNotice(`Could not refresh CBT approval requests. ${error instanceof Error ? error.message : 'Please try again.'}`);
+      } finally {
+        refreshing = false;
+      }
+    };
+    refreshCbtData();
+    const pollingId = window.setInterval(refreshCbtData, 20000);
+    return () => {
+      active = false;
+      window.clearInterval(pollingId);
+    };
+  }, [user?.role, user?.uid]);
+
+  useEffect(() => {
     if (!isUuid(user?.schoolId) || !supabase) return undefined;
     const schoolId = user.schoolId;
     const refreshSchoolProfile = async () => {
@@ -944,6 +979,12 @@ function App() {
         if (!admissionNumber) throw new Error('Enter your matric number.');
         const { data, error } = await supabase.functions.invoke('student-sign-in', { body: { admissionNumber, password } });
         if (error) {
+          if (/failed to send a request to the edge function|failed to fetch/i.test(error.message || '')
+            && !(error.context instanceof Response)) {
+            const functionUrl = `${supabase.supabaseUrl.replace(/\/$/, '')}/functions/v1/student-sign-in`;
+            const detail = error.context instanceof Error ? ` Browser detail: ${error.context.message}` : '';
+            throw new Error(`The browser could not reach ${functionUrl}. Confirm the published app uses the Supabase project where student-sign-in is deployed, and check browser network/CORS access.${detail}`);
+          }
           let message = error.message || 'Student sign-in failed. Please try again.';
           if (error.context instanceof Response) {
             const responseBody = await error.context.clone().json().catch(() => null);
@@ -1329,26 +1370,56 @@ function App() {
       if (!teacher?.classIds?.includes(values.classId)) throw new Error('You can only schedule assessments for your assigned classes.');
       updated.scheduledAssessments = [...workspace.scheduledAssessments, { id, classId: values.classId, title: values.title.trim(), kind: values.kind || 'Test', date: values.date, subject: values.subject.trim(), startTime: values.startTime || '', durationMinutes: Number(values.durationMinutes) || 0, createdBy: user.uid, teacherName: user.name }];
     } else if (kind === 'cbtExam') {
-      if (!values.classId || !values.title.trim() || !values.date || !values.subject.trim()) throw new Error('Complete the CBT exam details.');
+      if (!values.classId || !values.title.trim() || !values.subject.trim() || !values.startDate || !values.endDate) {
+        throw new Error('Complete the CBT exam details, including the start and end dates.');
+      }
+      if (!['CA', 'Exam'].includes(values.assessmentType)) throw new Error('Choose whether this CBT is for CA or Exam.');
+      validateCbtExamDates(values.startDate, values.endDate);
+      validateCbtExamDuration(values.durationMinutes);
       const teacher = workspace.staff.find((item) => item.authUid === user.uid || item.email === user.email);
       if (!teacher?.classIds?.includes(values.classId)) throw new Error('You can only create CBT exams for your assigned classes.');
       const questions = validateCbtQuestions(values.questions);
       const schoolClass = workspace.classes.find((item) => item.id === values.classId);
-      updated.cbtExams = [...workspace.cbtExams, {
-        id, classId: values.classId, className: classLabel(schoolClass || {}),
-        title: values.title.trim(), subject: values.subject.trim(), date: values.date,
-        startTime: values.startTime || '', durationMinutes: Number(values.durationMinutes) || 0,
+      const examData = {
+        classId: values.classId, className: classLabel(schoolClass || {}),
+        title: values.title.trim(), subject: values.subject.trim(),
+        assessmentType: values.assessmentType,
         questions, createdBy: user.uid, teacherName: user.name,
-      }];
+        startDate: values.startDate, endDate: values.endDate,
+        startTime: values.startTime,
+        startAt: createCbtScheduledStartAt(values.startDate, values.startTime),
+        endAt: createCbtAvailabilityEndAt(values.endDate),
+        durationMinutes: Number(values.durationMinutes),
+      };
+      if (values.examId) {
+        const existingExam = workspace.cbtExams.find((exam) => exam.id === values.examId && exam.createdBy === user.uid);
+        if (!existingExam) throw new Error('This exam is no longer available for editing. Refresh the CBT page and try again.');
+        const wasRejected = existingExam.approvalStatus === 'rejected';
+        updated.cbtExams = workspace.cbtExams.map((exam) => exam.id === existingExam.id ? {
+          ...exam,
+          ...examData,
+          approvalStatus: wasRejected ? 'pending' : existingExam.approvalStatus || 'approved',
+          submittedAt: wasRejected ? new Date().toISOString() : existingExam.submittedAt,
+        } : exam);
+      } else {
+        updated.cbtExams = [...workspace.cbtExams, {
+          id, ...examData,
+          approvalStatus: 'pending', submittedAt: new Date().toISOString(),
+        }];
+      }
     }
     await persistWorkspace(updated);
     setModal('');
+    if (kind === 'cbtExam') setEditingCbtExam(null);
     if (idCard) setGeneratedIdCard(idCard);
     if (paymentReceipt) setSelectedPaymentReceipt(paymentReceipt);
     setNotice(kind === 'student'
       ? 'Student added. The ID card will be available to the administrator after a parent has viewed it.'
       : kind === 'payment' ? `Payment recorded. Receipt ${paymentReceipt.receiptNumber} generated.`
-        : `${kind === 'period' ? 'Timetable period' : kind[0].toUpperCase() + kind.slice(1)} saved.`);
+        : kind === 'cbtExam' ? values.examId
+          ? 'CBT exam changes saved.'
+          : 'CBT exam submitted to the administrator for approval.'
+          : `${kind === 'period' ? 'Timetable period' : kind[0].toUpperCase() + kind.slice(1)} saved.`);
   };
 
   const bulkAddStudents = async (rows, onProgress) => {
@@ -1620,6 +1691,9 @@ function App() {
   ], user, workspace)
     .filter((item) => !notificationStates[item.id]?.deletedAt);
   const unreadNotificationCount = visibleNotifications.filter((item) => !notificationStates[item.id]?.readAt).length;
+  const pendingCbtApprovalCount = user.role === 'admin'
+    ? workspace.cbtExams.filter((exam) => exam.approvalStatus === 'pending').length
+    : 0;
   const visibleWorkspace = { ...workspace, announcements: visibleAnnouncements, events: visibleEvents };
   const idCardPrice = Number(workspace.profile.idCardPrice || 0);
   const idCardAccessGranted = paidAccessGrants.some((grant) => grant.feature === 'id_card'
@@ -1674,7 +1748,7 @@ function App() {
         <div className="school-switcher"><span className="school-avatar">{workspace.profile.logoDataUri ? <img src={workspace.profile.logoDataUri} alt={`${schoolName} logo`} /> : <School size={17} />}</span><span className="switcher-text"><strong>{schoolName}</strong><small>{readableRole(user.role)} workspace</small></span><ChevronDown size={16} /></div>
         <nav className="main-nav" aria-label="Main navigation">
           <span className="nav-caption">WORKSPACE</span>
-          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && unreadNotificationCount > 0 && <span className="nav-count">{unreadNotificationCount}</span>}{id === 'results' && user.role === 'admin' && pendingResultCount > 0 && <span className="nav-count">{pendingResultCount > 99 ? '99+' : pendingResultCount}</span>}{id === 'opportunity-hub' && opportunities.length > 0 && <span className="nav-count" aria-label={`${opportunities.length} available opportunities`}>{opportunities.length > 99 ? '99+' : opportunities.length}</span>}</button>)}
+          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && unreadNotificationCount > 0 && <span className="nav-count">{unreadNotificationCount}</span>}{id === 'results' && user.role === 'admin' && pendingResultCount > 0 && <span className="nav-count">{pendingResultCount > 99 ? '99+' : pendingResultCount}</span>}{id === 'cbt' && pendingCbtApprovalCount > 0 && <span className="nav-count" aria-label={`${pendingCbtApprovalCount} CBT exams awaiting approval`}>{pendingCbtApprovalCount > 99 ? '99+' : pendingCbtApprovalCount}</span>}{id === 'opportunity-hub' && opportunities.length > 0 && <span className="nav-count" aria-label={`${opportunities.length} available opportunities`}>{opportunities.length > 99 ? '99+' : opportunities.length}</span>}</button>)}
         </nav>
         <div className="sidebar-bottom"><button className="user-card" onClick={signOut}><span className="user-avatar">{user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : user.name?.slice(0, 1) || 'E'}</span><span className="user-label"><strong>{user.name}</strong><small>{readableRole(user.role)}</small></span><LogOut size={17} /></button></div>
       </aside>
@@ -1717,10 +1791,23 @@ function App() {
           {activePage === 'attendance' && <AttendancePage workspace={workspace} user={user} onMark={markAttendance} onMarkClassroom={markClassroomAttendance} onMarkStaff={markStaffAttendance} />}
           {activePage === 'schedule' && <SchedulePage workspace={workspace} onAdd={(kind, day) => { if (kind === 'period') setTimetableModalDay(day || 'Monday'); setModal(kind); }} user={user} />}
           {activePage === 'scheme' && user.role !== 'parent' && <SchemeOfWorkPage />}
-          {activePage === 'cbt' && <CbtPage workspace={workspace} user={user} onAdd={() => setModal('cbtExam')} onSubmit={async (exam, answers) => {
+          {activePage === 'cbt' && <CbtPage workspace={workspace} user={user} onAdd={() => { setEditingCbtExam(null); setModal('cbtExam'); }} onEdit={(exam) => { setEditingCbtExam(exam); setModal('cbtExam'); }} onStart={(exam) => startCbtAttempt(exam.id)} onReview={async (exam, decision) => {
+            const reviewed = await reviewCbtExam(exam.id, decision);
+            setWorkspace((current) => ({
+              ...current,
+              cbtExams: current.cbtExams.map((item) => item.id === reviewed.id
+                ? { ...item, approvalStatus: reviewed.approvalStatus, reviewedAt: reviewed.reviewedAt }
+                : item),
+            }));
+            setNotice(decision === 'approved'
+              ? `${exam.title} approved and is now available to ${exam.className}.`
+              : `${exam.title} rejected. The request has been removed from the approval queue.`);
+          }} onSubmit={async (exam, answers) => {
             const result = await submitCbtAttempt(exam.id, answers);
             setWorkspace((current) => ({ ...current, cbtAttempts: [...current.cbtAttempts, { exam_id: exam.id, student_name: user.name, score: result.score, total_questions: result.totalQuestions, submitted_at: result.submittedAt }] }));
-            setNotice(`Exam submitted. Score: ${result.score}/${result.totalQuestions}.`);
+            setNotice(result.broadsheet
+              ? `Exam submitted. Score: ${result.score}/${result.totalQuestions}. ${result.broadsheet.assessmentType} result ${result.broadsheet.score}/${result.broadsheet.maximum} recorded in the class broadsheet and sent for administrator approval.`
+              : `Exam submitted. Score: ${result.score}/${result.totalQuestions}.`);
           }} />}
           {activePage === 'results' && <ResultsPage user={user} workspace={workspace} accessGrants={paidAccessGrants} accessLoading={accessStatusLoading} accessBusy={accessPaymentBusy === 'results'} onPayAccess={requestAccessPayment} />}
           {activePage === 'updates' && <UpdatesPage workspace={workspace} user={user} onAdd={(kind) => setModal(kind)} notificationStates={notificationStates} notificationBusy={notificationBusy} onNotificationAction={changeNotificationState} />}
@@ -1737,7 +1824,7 @@ function App() {
           {activePage === 'platform-settings' && user.role === 'super-admin' && <PlatformSettingsPage />}
         </div></div>
       </main>
-      {modal && <RecordModal kind={modal} workspace={workspace} user={user} initialDay={timetableModalDay} onClose={() => setModal('')} onSave={addRecord} />}
+      {modal && <RecordModal key={editingCbtExam?.id || `new-${modal}`} kind={modal} workspace={workspace} user={user} initialDay={timetableModalDay} initialExam={editingCbtExam} onClose={() => { setEditingCbtExam(null); setModal(''); }} onSave={addRecord} />}
       {generatedIdCard && <IdCardDialog card={generatedIdCard} workspace={workspace} onClose={() => setGeneratedIdCard(null)} onGenerateStudentCredentials={generateStudentLoginCredentials} />}
       {selectedPaymentReceipt && <PaymentReceiptDialog payment={selectedPaymentReceipt} workspace={workspace} onClose={() => setSelectedPaymentReceipt(null)} />}
     </div>
@@ -3453,6 +3540,10 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLoading = false
   const selectedStudentResults = filteredResults.filter((item) => item.student_id === selectedStudentKey);
   const studentRemarkLocked = selectedStudentResults.some((item) => item.status === 'published');
   const pendingResults = filteredResults.filter((item) => item.status === 'pending_approval');
+  const completePendingResults = pendingResults.filter((item) => item.ca_score !== null && item.ca_score !== undefined
+    && item.exam_score !== null && item.exam_score !== undefined);
+  const incompletePendingResults = pendingResults.filter((item) => item.ca_score === null || item.ca_score === undefined
+    || item.exam_score === null || item.exam_score === undefined);
   const draftResults = filteredResults.filter((item) => item.status === 'draft');
   const publishedBroadsheet = filteredResults.filter((item) => item.status === 'published');
   const selectedParentResult = user.role === 'parent'
@@ -3613,13 +3704,13 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLoading = false
   };
 
   const publishResults = async () => {
-    if (!selectedClassId || !pendingResults.length) return;
-    if (!window.confirm(`Approve and release ${pendingResults.length} pending result${pendingResults.length === 1 ? '' : 's'} for ${classLabel(workspace.classes.find((item) => item.id === selectedClassId) || {})}?`)) return;
+    if (!selectedClassId || !completePendingResults.length) return;
+    if (!window.confirm(`Approve and release ${completePendingResults.length} complete result${completePendingResults.length === 1 ? '' : 's'} for ${classLabel(workspace.classes.find((item) => item.id === selectedClassId) || {})}? Incomplete results will remain pending.`)) return;
     setError('');
     setSaving(true);
     try {
       const count = await publishClassStudentResults(selectedClassId, term, session, {});
-      if (!count) throw new Error('No pending results were found to release.');
+      if (!count) throw new Error('No complete pending results were found to release.');
       setReload((current) => current + 1);
     } catch (publishError) {
       setError(publishError instanceof Error ? publishError.message : 'Could not release student results.');
@@ -3823,7 +3914,7 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLoading = false
               : <div className="table-scroll"><table className="result-entry-table"><thead><tr><th>Subject</th><th>CA / {caMaximum || 0}</th><th>Exam / {examMaximum || 0}</th><th>Behaviour</th><th>Conduct</th><th>Status</th></tr></thead><tbody>{classSubjects.map((classSubject) => {
                 const draft = scoreDrafts[classSubject] || {};
                 const locked = draft.status === 'published';
-                return <tr key={classSubject}><td>{classSubject}</td><td><input aria-label={`${classSubject} CA score`} type="number" min="0" max={caMaximum} step="0.5" value={draft.caScore} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'caScore', event.target.value)} /></td><td><input aria-label={`${classSubject} examination score`} type="number" min="0" max={examMaximum} step="0.5" value={draft.examScore} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'examScore', event.target.value)} /></td><td><select aria-label={`${classSubject} behaviour rating`} value={draft.behaviorRating} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'behaviorRating', event.target.value)}>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{rating}  ·  {ratingLabel(rating)}</option>)}</select></td><td><select aria-label={`${classSubject} conduct rating`} value={draft.conductRating} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'conductRating', event.target.value)}>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{rating}  ·  {ratingLabel(rating)}</option>)}</select></td><td>{locked ? <span className="status-tag status-active">Published</span> : draft.status === 'pending_approval' ? <span className="status-tag status-pending">Pending approval</span> : draft.status === 'draft' ? <span className="status-tag status-info">Draft</span> : <span className="status-tag status-info">Not entered</span>}</td></tr>;
+                return <tr key={classSubject}><td>{classSubject}</td><td><input aria-label={`${classSubject} CA score`} type="number" min="0" max={caMaximum} step="0.5" value={draft.caScore} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'caScore', event.target.value)} /></td><td><input aria-label={`${classSubject} examination score`} type="number" min="0" max={examMaximum} step="0.5" value={draft.examScore} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'examScore', event.target.value)} /></td><td><select aria-label={`${classSubject} behaviour rating`} value={draft.behaviorRating} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'behaviorRating', event.target.value)}>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{rating}  ·  {ratingLabel(rating)}</option>)}</select></td><td><select aria-label={`${classSubject} conduct rating`} value={draft.conductRating} disabled={locked || !isCurrentResultPeriod} onChange={(event) => updateScoreDraft(classSubject, 'conductRating', event.target.value)}>{[1, 2, 3, 4, 5].map((rating) => <option key={rating} value={rating}>{rating}  ·  {ratingLabel(rating)}</option>)}</select></td><td>{locked ? <span className="status-tag status-active">Published</span> : draft.status === 'pending_approval' && (draft.caScore === '' || draft.caScore === null || draft.examScore === '' || draft.examScore === null) ? <span className="status-tag status-pending">CBT score · incomplete</span> : draft.status === 'pending_approval' ? <span className="status-tag status-pending">Pending approval</span> : draft.status === 'draft' ? <span className="status-tag status-info">Draft</span> : <span className="status-tag status-info">Not entered</span>}</td></tr>;
               })}</tbody></table></div>}
           {classSubjects.length > 0 && <>
             <label className="student-overall-remark">Teacher's remark for this student's result<textarea maxLength="1000" rows="3" value={studentRemark} disabled={studentRemarkLocked || !isCurrentResultPeriod} onChange={(event) => { setSaveMessage(''); setStudentRemark(event.target.value); }} placeholder="Write one overall remark for the student" /></label>
@@ -3835,11 +3926,12 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLoading = false
         {isAdmin && <Panel title={`Admin review  ·  ${selectedClass ? classLabel(selectedClass) : 'Choose a class'}`} className="table-panel">
           {!selectedClassId ? <EmptyState title="Choose a class" text="Select a class to review teacher-submitted results." />
             : pendingResults.length ? <>
-              <div className="table-scroll"><table className="result-entry-table"><thead><tr><th>Student</th><th>Subject</th><th>CA</th><th>Exam</th><th>Total / grade</th><th>Ratings</th></tr></thead><tbody>{pendingResults.map((item) => {
-                const percentage = resultPercentage(item);
-                return <tr key={item.id}><td>{item.student_name}</td><td>{item.subject}</td><td>{scoreLabel(item.ca_score, item.ca_max)}</td><td>{scoreLabel(item.exam_score, item.exam_max)}</td><td>{(Number(item.ca_score) + Number(item.exam_score)).toFixed(1)}  ·  {gradeForPercentage(percentage)} ({gradeDescription(percentage)})</td><td>{ratingLabel(item.behavior_rating)} / {ratingLabel(item.conduct_rating)}</td></tr>;
+              <div className="table-scroll"><table className="result-entry-table"><thead><tr><th>Student</th><th>Subject</th><th>CA</th><th>Exam</th><th>Total / grade</th><th>Ratings</th><th>Status</th></tr></thead><tbody>{pendingResults.map((item) => {
+                const complete = item.ca_score !== null && item.exam_score !== null;
+                const percentage = complete ? resultPercentage(item) : null;
+                return <tr key={item.id}><td>{item.student_name}</td><td>{item.subject}</td><td>{scoreLabel(item.ca_score, item.ca_max)}</td><td>{scoreLabel(item.exam_score, item.exam_max)}</td><td>{complete ? `${(Number(item.ca_score) + Number(item.exam_score)).toFixed(1)}  ·  ${gradeForPercentage(percentage)} (${gradeDescription(percentage)})` : 'Incomplete'}</td><td>{ratingLabel(item.behavior_rating)} / {ratingLabel(item.conduct_rating)}</td><td>{complete ? 'Ready for approval' : 'Waiting for other component'}</td></tr>;
               })}</tbody></table></div>
-              <div className="modal-actions"><span>{pendingResults.length} result entries awaiting approval</span><button className="button-primary" type="button" disabled={saving} onClick={publishResults}>{saving ? 'Publishing…' : 'Approve and release class results'}</button></div>
+              <div className="modal-actions"><span>{completePendingResults.length} complete · {incompletePendingResults.length} incomplete remain pending</span><button className="button-primary" type="button" disabled={saving || !completePendingResults.length} onClick={publishResults}>{saving ? 'Publishing…' : 'Approve and release complete results'}</button></div>
             </> : <EmptyState title="No results awaiting approval" text="Teacher submissions awaiting review will appear here." />}
         </Panel>}
 
@@ -3956,29 +4048,130 @@ function ResultsPage({ user, workspace, accessGrants = [], accessLoading = false
       </>}
   </>;
 }
-function CbtPage({ workspace, user, onAdd, onSubmit }) {
+function CbtPage({ workspace, user, onAdd, onEdit, onStart, onReview, onSubmit }) {
   const [selectedExam, setSelectedExam] = useState(null);
+  const [selectedAdminExam, setSelectedAdminExam] = useState(null);
   const [answers, setAnswers] = useState([]);
   const [submitError, setSubmitError] = useState('');
+  const [startError, setStartError] = useState('');
+  const [reviewError, setReviewError] = useState('');
+  const [reviewingExamId, setReviewingExamId] = useState('');
+  const [startingExamId, setStartingExamId] = useState('');
+  const [attemptExpiresAt, setAttemptExpiresAt] = useState('');
+  const [timerNow, setTimerNow] = useState(Date.now());
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitLock = useRef(false);
+  const autoSubmitTriggered = useRef(false);
   const canCreate = user.role === 'teacher';
   const canViewResults = ['admin', 'teacher'].includes(user.role);
   const priorAttempt = selectedExam && workspace.cbtAttempts.find((attempt) => attempt.exam_id === selectedExam.id);
-  const exams = workspace.cbtExams.slice().sort((a, b) => a.date.localeCompare(b.date));
-  const submitExam = async (event) => {
-    event.preventDefault();
-    setSubmitError('');
+  const remainingSeconds = attemptExpiresAt
+    ? Math.max(0, Math.ceil((new Date(attemptExpiresAt).getTime() - timerNow) / 1000))
+    : null;
+  const exams = workspace.cbtExams.slice().sort((a, b) => String(b.submittedAt || b.date || '').localeCompare(String(a.submittedAt || a.date || '')));
+  const pendingExams = user.role === 'admin'
+    ? exams.filter((exam) => exam.approvalStatus === 'pending')
+    : [];
+  const approvedExams = user.role === 'admin'
+    ? exams.filter((exam) => exam.approvalStatus === 'approved' || !exam.approvalStatus)
+    : [];
+  const studentExams = exams.filter((exam) => !exam.approvalStatus || exam.approvalStatus === 'approved');
+  const examAvailability = (exam) => {
+    const availability = getCbtExamAvailability(exam);
+    if (availability === 'upcoming') {
+      return {
+        label: exam.startAt ? `Opens ${new Date(exam.startAt).toLocaleString()}` : `Opens ${formattedDate(exam.startDate)}`,
+        canStart: false,
+      };
+    }
+    if (availability === 'closed') {
+      return { label: `Closed ${formattedDate(exam.endDate)}`, canStart: false };
+    }
+    return { label: 'Available now', canStart: true };
+  };
+  const examDateWindow = (exam) => exam.startDate || exam.endDate
+    ? `${exam.startDate ? formattedDate(exam.startDate) : 'No start date'} - ${exam.endDate ? formattedDate(exam.endDate) : 'No end date'}`
+    : 'No date limit';
+  const examTiming = (exam) => [
+    exam.assessmentType || 'Legacy CBT',
+    exam.startAt ? `Starts ${new Date(exam.startAt).toLocaleString()}` : exam.startTime ? `Starts ${exam.startTime}` : 'Start time not set',
+    `${Number(exam.durationMinutes) || 60} min`,
+  ].join(' · ');
+  const startExam = async (exam) => {
+    setStartError('');
+    setStartingExamId(exam.id);
     try {
-      await onSubmit(selectedExam, answers);
-      setSelectedExam(null);
+      const attempt = await onStart(exam);
+      setSelectedExam(exam);
       setAnswers([]);
+      setAttemptExpiresAt(attempt.expiresAt);
+      setTimerNow(Date.now());
+      setSubmitError('');
+      submitLock.current = false;
+      autoSubmitTriggered.current = false;
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : 'Could not submit the exam.');
+      setStartError(error instanceof Error ? error.message : error?.message || error?.details || error?.hint || (error?.code ? `Could not start this CBT exam. Error code: ${error.code}` : 'Could not start this CBT exam.'));
+    } finally {
+      setStartingExamId('');
     }
   };
+  const finishExam = async (answerSnapshot = answers) => {
+    if (!selectedExam || submitLock.current) return;
+    submitLock.current = true;
+    setIsSubmitting(true);
+    setSubmitError('');
+    try {
+      await onSubmit(selectedExam, answerSnapshot);
+      setSelectedExam(null);
+      setAnswers([]);
+      setAttemptExpiresAt('');
+      submitLock.current = false;
+      autoSubmitTriggered.current = false;
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : error?.message || error?.details || error?.hint || (error?.code ? `Could not submit the exam. Error code: ${error.code}` : 'Could not submit the exam.'));
+      submitLock.current = false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+  useEffect(() => {
+    if (!attemptExpiresAt) return undefined;
+    const timerId = window.setInterval(() => setTimerNow(Date.now()), 1000);
+    return () => window.clearInterval(timerId);
+  }, [attemptExpiresAt]);
+  useEffect(() => {
+    if (!selectedExam || priorAttempt || remainingSeconds !== 0 || autoSubmitTriggered.current) return;
+    autoSubmitTriggered.current = true;
+    void finishExam(answers);
+  }, [selectedExam, priorAttempt, remainingSeconds, answers]);
+  const review = async (exam, decision) => {
+    setReviewError('');
+    setReviewingExamId(exam.id);
+    try {
+      await onReview(exam, decision);
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : 'Could not review this CBT exam.');
+    } finally {
+      setReviewingExamId('');
+    }
+  };
+  const submitExam = async (event) => {
+    event.preventDefault();
+    await finishExam(answers);
+  };
   return <>
-    <PageHeading eyebrow="ONLINE ASSESSMENTS" title="CBT exams" description="Teachers create online exams with optional answer choices. Questions without choices count toward the total but cannot earn points." actions={canCreate && <PrimaryButton onClick={onAdd}>Create CBT exam</PrimaryButton>} />
+    <PageHeading eyebrow="ONLINE ASSESSMENTS" title="CBT exams" description={user.role === 'admin'
+      ? 'Review teacher-submitted exams. Approved exams become available to their class during the selected date range.'
+      : canCreate
+        ? 'Submit exams to your administrator for approval. Choose when the exam opens and how long students have after starting.'
+        : 'Take approved exams during their availability dates. The exam opens at its scheduled time and has a countdown once you start.'} actions={canCreate && <PrimaryButton onClick={onAdd}>Create CBT exam</PrimaryButton>} />
     {selectedExam ? <Panel title={selectedExam.title} className="table-panel">
-      <div className="cbt-exam-meta"><span>{selectedExam.subject}  ·  {selectedExam.className}</span><span>{formattedDate(selectedExam.date)}  ·  {selectedExam.durationMinutes || 'No'} min</span></div>
+      <div className="cbt-exam-meta"><span>{selectedExam.subject}  ·  {selectedExam.className}</span><span>{examDateWindow(selectedExam)} · {examTiming(selectedExam)}</span></div>
+      {attemptExpiresAt && <div className={`cbt-exam-timer${remainingSeconds === 0 ? ' cbt-exam-timer-expired' : ''}`} role="timer" aria-live="polite">
+        <span>{remainingSeconds === 0 ? 'Time is up' : 'Time remaining'}</span>
+        <strong>{String(Math.floor((remainingSeconds || 0) / 60)).padStart(2, '0')}:{String((remainingSeconds || 0) % 60).padStart(2, '0')}</strong>
+        {remainingSeconds === 0 && <small>Your answers are being submitted.</small>}
+      </div>}
       {priorAttempt ? <div className="notice-banner"><Check size={16} />You submitted this exam and scored {priorAttempt.score}/{priorAttempt.total_questions}.</div> : <form className="cbt-question-form" onSubmit={submitExam}>
         {selectedExam.questions.map((question, questionIndex) => {
           const availableOptions = (question.options || [])
@@ -3987,16 +4180,67 @@ function CbtPage({ workspace, user, onAdd, onSubmit }) {
           return <fieldset className="cbt-question" key={`${selectedExam.id}-${questionIndex}`}>
             <legend>{questionIndex + 1}. {question.text}</legend>
             {availableOptions.length
-              ? availableOptions.map(({ text, optionIndex }) => <label key={optionIndex}><input type="radio" name={`question-${questionIndex}`} checked={answers[questionIndex] === optionIndex} onChange={() => setAnswers((current) => Object.assign([], current, { [questionIndex]: optionIndex }))} required />{text}</label>)
+              ? availableOptions.map(({ text, optionIndex }) => <label key={optionIndex}><input type="radio" name={`question-${questionIndex}`} checked={answers[questionIndex] === optionIndex} onChange={() => setAnswers((current) => Object.assign([], current, { [questionIndex]: optionIndex }))} disabled={isSubmitting || remainingSeconds === 0} required />{text}</label>)
               : <p className="cbt-no-options">This question has no answer choices. It will count toward the total and cannot earn a point.</p>}
           </fieldset>;
         })}
         {submitError && <div className="form-alert" role="alert">{submitError}</div>}
-        <div className="modal-actions"><button type="button" className="button-secondary" onClick={() => setSelectedExam(null)}>Back to exams</button><button className="button-primary">Submit answers<ArrowRight size={16} /></button></div>
+        <div className="modal-actions">{remainingSeconds > 0 && <button type="button" className="button-secondary" onClick={() => setSelectedExam(null)}>Back to exams</button>}<button type={remainingSeconds === 0 ? 'button' : 'submit'} className="button-primary" disabled={isSubmitting} onClick={remainingSeconds === 0 ? () => finishExam(answers) : undefined}>{isSubmitting ? 'Submitting…' : remainingSeconds === 0 ? 'Retry submission' : 'Submit answers'}<ArrowRight size={16} /></button></div>
       </form>}
     </Panel> : <>
-      {user.role === 'student' && <Panel title="Available exams" className="table-panel">{exams.length ? <div className="table-scroll"><PeopleTable headings={['Exam', 'Subject', 'Date', 'Questions', 'Status', '']} rows={exams.map((exam) => { const attempt = workspace.cbtAttempts.find((item) => item.exam_id === exam.id); return [exam.title, exam.subject, formattedDate(exam.date), exam.questions.length, attempt ? `Submitted  ·  ${attempt.score}/${attempt.total_questions}` : 'Not taken', attempt ? '"' : <button className="text-link" onClick={() => { setSelectedExam(exam); setAnswers([]); }}>Start exam<ArrowRight size={14} /></button>]; })} /></div> : <EmptyState title="No CBT exams yet" text="Your teachers will publish exams for your class here." />}</Panel>}
-      {canCreate && <Panel title="Published exams" className="table-panel">{exams.length ? <PeopleTable headings={['Exam', 'Class', 'Subject', 'Date', 'Questions']} rows={exams.map((exam) => [exam.title, exam.className, exam.subject, formattedDate(exam.date), exam.questions.length])} /> : <EmptyState title="No CBT exams yet" text="Create an exam for one of your assigned classes." />}</Panel>}
+      {user.role === 'admin' && selectedAdminExam && <Panel title={selectedAdminExam.title} className="table-panel">
+        <div className="cbt-archive-details">
+          <div className="cbt-archive-heading">
+            <p>{selectedAdminExam.assessmentType || 'Legacy CBT'} · {selectedAdminExam.subject} · {selectedAdminExam.className} · {examDateWindow(selectedAdminExam)}</p>
+            <button type="button" className="button-secondary" onClick={() => setSelectedAdminExam(null)}>Close exam details</button>
+          </div>
+          <p>{examTiming(selectedAdminExam)}</p>
+          {selectedAdminExam.questions.map((question, questionIndex) => <article className="cbt-archive-question" key={`${selectedAdminExam.id}-${questionIndex}`}>
+            <h3>{questionIndex + 1}. {question.text}</h3>
+            {question.options.some((option) => option.trim())
+              ? <ol type="A">{question.options.map((option, optionIndex) => option.trim() && <li key={optionIndex} className={question.correctAnswer === optionIndex ? 'cbt-archive-correct' : ''}>{option}{question.correctAnswer === optionIndex && <strong>Correct answer</strong>}</li>)}</ol>
+              : <p>This question has no answer choices.</p>}
+          </article>)}
+        </div>
+      </Panel>}
+      {user.role === 'admin' && <Panel title={`Teacher submissions awaiting approval (${pendingExams.length})`} className="table-panel">
+        {reviewError && <p className="form-alert" role="alert">{reviewError}</p>}
+        {pendingExams.length ? <div className="table-scroll"><PeopleTable headings={['Exam', 'Type', 'Teacher', 'Class', 'Subject', 'Questions', 'Starts', 'Duration', 'Available dates', 'Submitted', 'Review']} rows={pendingExams.map((exam) => [
+          exam.title,
+          exam.assessmentType || 'Legacy CBT',
+          exam.teacherName || 'Teacher',
+          exam.className,
+          exam.subject,
+          exam.questions.length,
+          exam.startAt ? new Date(exam.startAt).toLocaleString() : 'Not set',
+          `${Number(exam.durationMinutes) || 60} min`,
+          examDateWindow(exam),
+          exam.submittedAt ? new Date(exam.submittedAt).toLocaleString() : 'Recently submitted',
+          <div className="cbt-review-actions">
+            <button type="button" className="button-primary cbt-review-approve" disabled={reviewingExamId === exam.id} onClick={() => review(exam, 'approved')}>{reviewingExamId === exam.id ? 'Saving...' : 'Approve'}</button>
+            <button type="button" className="button-secondary cbt-review-reject" disabled={reviewingExamId === exam.id} onClick={() => review(exam, 'rejected')}>Reject</button>
+          </div>,
+        ])} /></div> : <EmptyState title="No exams awaiting approval" text="New teacher submissions will appear here. The CBT badge will show zero until a teacher submits another exam." />}
+      </Panel>}
+      {user.role === 'admin' && <Panel title={`Approved exams archive (${approvedExams.length})`} className="table-panel">
+        {approvedExams.length
+          ? <div className="table-scroll"><PeopleTable headings={['Exam', 'Type', 'Teacher', 'Class', 'Subject', 'Questions', 'Starts', 'Duration', 'Available dates', 'Approved', '']} rows={approvedExams.map((exam) => [
+            exam.title,
+            exam.assessmentType || 'Legacy CBT',
+            exam.teacherName || 'Teacher',
+            exam.className,
+            exam.subject,
+            exam.questions.length,
+            exam.startAt ? new Date(exam.startAt).toLocaleString() : 'Not set',
+            `${Number(exam.durationMinutes) || 60} min`,
+            examDateWindow(exam),
+            exam.reviewedAt ? new Date(exam.reviewedAt).toLocaleDateString() : 'Previously approved',
+            <button type="button" className="text-link" onClick={() => setSelectedAdminExam(exam)}>View exam</button>,
+          ])} /></div>
+          : <EmptyState title="No approved exams yet" text="Approved exams will remain archived here for reference." />}
+      </Panel>}
+      {user.role === 'student' && <Panel title="Available exams" className="table-panel">{startError && <p className="form-alert" role="alert">{startError}</p>}{studentExams.length ? <div className="table-scroll"><PeopleTable headings={['Exam', 'Type', 'Subject', 'Questions', 'Available dates', 'Start time / duration', 'Status', '']} rows={studentExams.map((exam) => { const attempt = workspace.cbtAttempts.find((item) => item.exam_id === exam.id); const availability = examAvailability(exam); return [exam.title, exam.assessmentType || 'Legacy CBT', exam.subject, exam.questions.length, examDateWindow(exam), examTiming(exam), attempt ? `Submitted  ·  ${attempt.score}/${attempt.total_questions}` : availability.label, attempt || !availability.canStart ? '-' : <button type="button" className="text-link" disabled={startingExamId === exam.id} onClick={() => startExam(exam)}>{startingExamId === exam.id ? 'Starting…' : 'Start exam'}<ArrowRight size={14} /></button>]; })} /></div> : <EmptyState title="No approved CBT exams yet" text="Your teacher-submitted exams will appear here as soon as the administrator approves them." />}</Panel>}
+      {canCreate && <Panel title="Your exam submissions" className="table-panel">{exams.length ? <PeopleTable headings={['Exam', 'Type', 'Class', 'Subject', 'Questions', 'Available dates', 'Start time / duration', 'Status', '']} rows={exams.map((exam) => [exam.title, exam.assessmentType || 'Legacy CBT', exam.className, exam.subject, exam.questions.length, examDateWindow(exam), examTiming(exam), exam.approvalStatus === 'approved' || !exam.approvalStatus ? 'Approved' : exam.approvalStatus === 'rejected' ? 'Rejected' : 'Awaiting admin approval', <button type="button" className="text-link" onClick={() => onEdit(exam)}>Edit exam</button>])} /> : <EmptyState title="No exam submissions yet" text="Submit an exam to your administrator for approval." />}</Panel>}
       {canViewResults && <Panel title="Exam results" className="table-panel">{workspace.cbtAttempts.length ? <PeopleTable headings={['Student', 'Exam', 'Score', 'Submitted']} rows={workspace.cbtAttempts.map((attempt) => [attempt.student_name, exams.find((exam) => exam.id === attempt.exam_id)?.title || 'Exam', `${attempt.score}/${attempt.total_questions}`, new Date(attempt.submitted_at).toLocaleString()])} /> : <EmptyState title="No submissions yet" text="Student CBT submissions will appear here for monitoring." />}</Panel>}
     </>}
   </>;
@@ -4904,10 +5148,11 @@ const FORM_CONFIG = {
   event: { title: 'Add event or deadline', submit: 'Save event', fields: [['title', 'Event or deadline', 'Required'], ['date', 'Date', '', 'date'], ['type', 'Type', 'Exam, event, holiday, deadline']] },
   period: { title: 'Set day timetable', submit: 'Save day timetable', fields: [] },
   assessment: { title: 'Schedule a test or examination', submit: 'Schedule assessment', fields: [['classId', 'Class', 'Select a class', 'class'], ['kind', 'Assessment type', 'Test', 'select', ['Test', 'Examination', 'Quiz']], ['title', 'Assessment title', 'e.g. Mid-term assessment'], ['subject', 'Subject', 'Select a subject', 'subject'], ['date', 'Date', '', 'date'], ['startTime', 'Start time', '', 'time'], ['durationMinutes', 'Duration (minutes)', 'e.g. 60', 'number']] },
-  cbtExam: { title: 'Create a CBT exam', submit: 'Publish exam', fields: [['classId', 'Class', 'Select a class', 'class'], ['title', 'Exam title', 'e.g. Basic Science test'], ['subject', 'Subject', 'Select a subject', 'subject'], ['date', 'Exam date', '', 'date'], ['startTime', 'Start time', '', 'time'], ['durationMinutes', 'Duration (minutes)', 'e.g. 60', 'number']] },
+  cbtExam: { title: 'Submit CBT exam for approval', submit: 'Send to administrator', fields: [['classId', 'Class', 'Select a class', 'class'], ['title', 'Exam title', 'e.g. Basic Science test'], ['subject', 'Subject', 'Select a subject', 'subject'], ['assessmentType', 'CBT category', 'Choose CA or Exam', 'select', ['CA', 'Exam']], ['startDate', 'Start date', '', 'date'], ['startTime', 'Start time', '', 'time'], ['endDate', 'Last available date', '', 'date'], ['durationMinutes', 'Duration (minutes)', 'e.g. 60', 'number']] },
 };
-function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
+function RecordModal({ kind, workspace, user, initialDay, initialExam, onClose, onSave }) {
   const config = FORM_CONFIG[kind];
+  const isEditingCbtExam = kind === 'cbtExam' && Boolean(initialExam);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [stage, setStage] = useState('');
@@ -4929,7 +5174,10 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
       ? existing.map(({ classId, subject, periodType, teacherName, startTime, endTime }) => ({ classId, subject, periodType: periodType || 'Lesson', teacherName, startTime, endTime }))
       : [{ classId: '', subject: '', periodType: 'Lesson', teacherName: '', startTime: '', endTime: '' }];
   });
-  const [cbtQuestions, setCbtQuestions] = useState([]);
+  const [cbtQuestions, setCbtQuestions] = useState(() => initialExam?.questions?.map((question) => ({
+    ...question,
+    options: [...(question.options || ['', '', '', ''])],
+  })) || []);
   const [cbtPdfFile, setCbtPdfFile] = useState(null);
   const [cbtPdfImporting, setCbtPdfImporting] = useState(false);
   const [cbtPdfSummary, setCbtPdfSummary] = useState('');
@@ -5011,8 +5259,9 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
       }
       if (kind === 'event' && eventFlyer) values.flyerFile = eventFlyer;
       if (kind === 'cbtExam') {
-        if (!cbtPdfFile) throw new Error('Upload a text-based PDF exam before publishing.');
+        if (!cbtPdfFile && !initialExam) throw new Error('Upload a text-based PDF exam before publishing.');
         values.questions = validateCbtQuestions(cbtQuestions);
+        if (initialExam) values.examId = initialExam.id;
       }
       if (kind === 'teacher') {
         values.classIds = formData.getAll('classIds');
@@ -5034,18 +5283,20 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
     }
   };
 
-  const requiredFields = ['name', 'gender', 'dateOfBirth', 'stateOfOrigin', 'className', 'parentName', 'parentPhone', 'email', 'password', 'stage', 'teacherType', 'amount', 'category', 'date', 'classId', 'subject', 'title', 'startTime', 'endTime', 'parentAuthUid'];
+  const requiredFields = ['name', 'gender', 'dateOfBirth', 'stateOfOrigin', 'className', 'parentName', 'parentPhone', 'email', 'password', 'stage', 'teacherType', 'amount', 'category', 'date', 'startDate', 'endDate', 'classId', 'subject', 'title', 'startTime', 'endTime', 'durationMinutes', 'assessmentType', 'parentAuthUid'];
   return (
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <header className="modal-header">
-          <div><span className="eyebrow">SCHOOL WORKSPACE</span><h2 id="modal-title">{config.title}</h2></div>
+          <div><span className="eyebrow">SCHOOL WORKSPACE</span><h2 id="modal-title">{isEditingCbtExam ? 'Edit CBT exam' : config.title}</h2></div>
           <button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={19} /></button>
         </header>
         <form className="modal-form" onSubmit={submit}>
           {kind === 'cbtExam' && <div className="cbt-question-editor">
-            <p>Upload a text-based PDF. The extracted questions can be edited here; review every answer before publishing.</p>
-            <label className="cbt-pdf-upload">Exam PDF<input type="file" accept="application/pdf,.pdf" required onChange={(event) => {
+            <p>{isEditingCbtExam
+              ? 'Update the exam details, dates, and answer key. Upload a replacement PDF if you need to replace the extracted question text or choices.'
+              : 'Upload a text-based PDF. The extracted questions can be edited here; review every answer before publishing.'}</p>
+            <label className="cbt-pdf-upload">{isEditingCbtExam ? 'Replace exam PDF (optional)' : 'Exam PDF'}<input type="file" accept="application/pdf,.pdf" required={!isEditingCbtExam} onChange={(event) => {
               const file = event.target.files?.[0] || null;
               if (!file) return;
               if (file.size > 15 * 1024 * 1024) {
@@ -5128,6 +5379,7 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
               </fieldset>
             </div>}
             {['assessment', 'cbtExam', 'teacher', 'student'].includes(kind) && <label>Custom subject (Coding, Music, etc.)<input value={customSubject} onChange={(event) => setCustomSubject(event.target.value)} placeholder="Enter a subject manually" /></label>}
+            {kind === 'cbtExam' && <p className="cbt-schedule-note">School score format: CA = {CBT_CA_MAX_SCORE} marks, Exam = {CBT_EXAM_MAX_SCORE} marks. Choose the category above. CBT percentages are averaged for that category and subject, saved to the class results, and sent for administrator approval. The exam opens once at the selected start time; its timer begins when each student starts.</p>}
             {kind === 'student' && <label>Student profile photo (required)<input type="file" accept="image/jpeg,image/png,image/webp" required onChange={(event) => {
               const file = event.target.files?.[0] || null;
               if (!file) {
@@ -5178,7 +5430,7 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
                   <label key={name}>{label}
                     <select
                       name={name}
-                      defaultValue={name === 'day' ? 'Monday' : ''}
+                      defaultValue={kind === 'cbtExam' && name === 'assessmentType' ? initialExam?.assessmentType || 'CA' : kind === 'cbtExam' && initialExam ? initialExam[name] || '' : name === 'day' ? 'Monday' : ''}
                       required={requiredFields.includes(name)}
                       onChange={name === 'stage'
                         ? (event) => setStage(event.target.value)
@@ -5197,7 +5449,7 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
                 return <label key={name}>{label}<select name={name} defaultValue="" required><option value="" disabled>{availableClasses.length ? placeholder : 'Create a class first'}</option>{availableClasses.map((item) => <option key={item.id} value={classLabel(item)}>{classLabel(item)}</option>)}</select></label>;
               }
               if (type === 'class') {
-                return <label key={name}>{label}<select name={name} defaultValue="" required><option value="" disabled>{placeholder}</option>{availableClasses.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>;
+                return <label key={name}>{label}<select name={name} defaultValue={initialExam && name === 'classId' ? initialExam.classId : ''} required><option value="" disabled>{placeholder}</option>{availableClasses.map((item) => <option key={item.id} value={item.id}>{classLabel(item)}</option>)}</select></label>;
               }
               if (type === 'paymentParent') {
                 const parents = workspace.staff.filter((member) => member.role === 'parent'
@@ -5232,18 +5484,21 @@ function RecordModal({ kind, workspace, user, initialDay, onClose, onSave }) {
                 />;
               }
               if (type === 'subject') {
-                return <label key={name}>{label}<select name={name} defaultValue="" required={requiredFields.includes(name)}><option value="" disabled>{placeholder}</option>{subjectOptions.map((subject) => <option key={subject} value={subject}>{subject}</option>)}</select></label>;
+                return <label key={name}>{label}<select name={name} defaultValue={initialExam && name === 'subject' ? initialExam.subject : ''} required={requiredFields.includes(name)}><option value="" disabled>{placeholder}</option>{subjectOptions.map((subject) => <option key={subject} value={subject}>{subject}</option>)}</select></label>;
               }
               if (type === 'password') {
                 return <PasswordInput key={name} label={label} name={name} placeholder={placeholder} minLength="8" autoComplete="new-password" required={requiredFields.includes(name)} />;
               }
-              return <label key={name}>{label}<input name={name} type={type} placeholder={placeholder} min={type === 'number' ? '0' : undefined} minLength={type === 'password' ? 8 : undefined} required={requiredFields.includes(name)} /></label>;
+              const cbtDefault = initialExam?.[name]
+                || (kind === 'cbtExam' && name === 'startTime' ? '00:00' : '')
+                || (kind === 'cbtExam' && name === 'durationMinutes' ? '60' : undefined);
+              return <label key={name}>{label}<input name={name} type={type} placeholder={placeholder} defaultValue={initialExam && kind === 'cbtExam' ? cbtDefault : kind === 'cbtExam' && name === 'durationMinutes' ? '60' : undefined} min={type === 'number' ? kind === 'cbtExam' && name === 'durationMinutes' ? '1' : '0' : undefined} step={kind === 'cbtExam' && name === 'durationMinutes' ? '1' : undefined} minLength={type === 'password' ? 8 : undefined} required={requiredFields.includes(name)} /></label>;
             })}
           </div>
           {error && <div className="form-alert" role="alert">{error}</div>}
           <div className="modal-actions">
             <button type="button" className="button-secondary" onClick={onClose}>Cancel</button>
-            <button className="button-primary" disabled={saving}>{saving ? 'Saving…' : config.submit}<ArrowRight size={16} /></button>
+            <button className="button-primary" disabled={saving}>{saving ? 'Saving…' : isEditingCbtExam ? 'Save exam changes' : config.submit}<ArrowRight size={16} /></button>
           </div>
         </form>
       </section>
