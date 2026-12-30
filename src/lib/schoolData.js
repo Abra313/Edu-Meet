@@ -204,6 +204,31 @@ export async function publishPlatformOpportunity({ title, description, applyUrl,
   return mapOpportunity(published);
 }
 
+export async function deletePlatformOpportunity(opportunityId) {
+  if (!supabase) throw new Error('Secure account storage is not configured.');
+  if (!isUuid(opportunityId)) throw new Error('Choose a valid opportunity to delete.');
+
+  const { data, error } = await supabase.rpc('delete_platform_opportunity', {
+    target_opportunity_id: opportunityId,
+  });
+  if (error) {
+    if (error.code === '42501') throw new Error('Only platform administrators can delete opportunities.');
+    throw platformRpcError(error, 'Could not delete the opportunity.');
+  }
+  if (!data || data.id !== opportunityId || typeof data.flyerPath !== 'string') {
+    throw new Error('The opportunity deletion response was incomplete.');
+  }
+
+  opportunityFlyerUrlCache.delete(data.flyerPath);
+  const { error: flyerError } = await supabase.storage.from(opportunityFlyerBucket).remove([data.flyerPath]);
+  return {
+    id: data.id,
+    flyerCleanupError: flyerError
+      ? `The opportunity was deleted, but its flyer could not be removed: ${flyerError.message}`
+      : '',
+  };
+}
+
 export async function deleteInactivePlatformSchool(schoolId) {
   if (!supabase) throw new Error('Secure account storage is not configured.');
   assertSchoolUuid(schoolId);

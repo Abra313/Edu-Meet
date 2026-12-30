@@ -10,5 +10,8 @@ verify_jwt = false
 [functions.school-paystack-setup]
 verify_jwt = false
 
+[functions.paystack-webhook]
+verify_jwt = false
+
 [functions.ai-companion]
 verify_jwt = true

@@ -6,12 +6,13 @@ import {
 } from 'lucide-react';
 import LandingPage from './LandingPage.jsx';
 import { supabase, supabaseConfigured } from './lib/supabase.js';
-import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, listParentPaymentReceipts, markSchoolNotificationRead, generateStudentLoginCredentials, startCbtAttempt, submitCbtAttempt, getMyCbtData, reviewCbtExam, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, countPendingStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listMyPaidAccessGrants, listMyPublishedResultScopes, initializeStudentAccessPayment, verifyStudentAccessPayment, listSchoolFeeSchedules, createSchoolFeeSchedule, deleteSchoolFeeSchedule, generateSchoolFeeInvoice, listSchoolFeeInvoices, recordSchoolFeeInvoicePayment, initializeSchoolFeeInvoicePayment, verifySchoolFeeInvoicePayment, listSchoolPaystackBanks, verifySchoolPaystackBankAccount, createSchoolPaystackSubaccount, getSchoolPaystackAccount, subscribeToSchoolFinanceUpdates, subscribeToSchoolPaystackAccount, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, getPlatformSchoolDetails, deleteInactivePlatformSchool, setPlatformSchoolStatus, listPlatformUsers, setPlatformUserStatus, setPlatformAdmin, listPlatformAuditLogs, getPlatformSettings, updatePlatformSetting, listOpportunityHubItems, publishPlatformOpportunity, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
+import { loadAuthenticatedContext, normalizeWorkspace, saveSchoolWorkspace, updateSchoolProfile, provisionSchoolMember, updateSchoolMember, deleteSchoolMember, updateTeacherProfile, uploadTeacherProfilePhoto, uploadTeacherSignature, uploadSchoolAdminSignature, uploadEventFlyer, listSchoolNotifications, listParentPaymentReceipts, markSchoolNotificationRead, generateStudentLoginCredentials, startCbtAttempt, submitCbtAttempt, getMyCbtData, reviewCbtExam, listSchoolGalleryPhotos, uploadSchoolGalleryPhoto, deleteSchoolGalleryPhoto, listNotificationStates, updateNotificationState, listStudentResults, countPendingStudentResults, getStudentReportClassAverage, saveStudentResults, publishClassStudentResults, listMyPaidAccessGrants, listMyPublishedResultScopes, initializeStudentAccessPayment, verifyStudentAccessPayment, listSchoolFeeSchedules, createSchoolFeeSchedule, deleteSchoolFeeSchedule, generateSchoolFeeInvoice, listSchoolFeeInvoices, recordSchoolFeeInvoicePayment, initializeSchoolFeeInvoicePayment, verifySchoolFeeInvoicePayment, listSchoolPaystackBanks, verifySchoolPaystackBankAccount, createSchoolPaystackSubaccount, getSchoolPaystackAccount, subscribeToSchoolFinanceUpdates, subscribeToSchoolPaystackAccount, recordParentStudentIdCardView, getSchoolStudentIdCardViewStatus, getPlatformAdminDashboard, getPlatformSchoolDetails, deleteInactivePlatformSchool, setPlatformSchoolStatus, listPlatformUsers, setPlatformUserStatus, setPlatformAdmin, listPlatformAuditLogs, getPlatformSettings, updatePlatformSetting, listOpportunityHubItems, publishPlatformOpportunity, deletePlatformOpportunity, invokeAiCompanion, SCHOOL_GALLERY_CATEGORIES, isUuid } from './lib/schoolData.js';
 import { clearPendingWorkspaceSync, deletePendingSyncOperation, getPendingSyncOperations, persistLocalWorkspace, queueSyncOperation, restoreLocalWorkspace } from './lib/offline.js';
 import { getBrowserInstallPrompt } from './lib/pwa.js';
 import { readFileAsDataUrl, removeSignatureBackground } from './lib/signatureImage.js';
 import { validateCbtQuestions } from './lib/cbtQuestions.js';
 import { createCbtAvailabilityEndAt, createCbtScheduledStartAt, getCbtExamAvailability, validateCbtExamDates, validateCbtExamDuration } from './lib/cbtAvailability.js';
+import { getCbtActivityIds } from './lib/cbtActivity.js';
 
 const KEYS = {
   session: '@edu-meet/session',
@@ -19,6 +20,8 @@ const KEYS = {
   students: '@edu-meet/students',
   workspace: '@edu-meet/admin-workspace',
   passwords: '@edu-meet/web-passwords',
+  opportunitySeen: '@edu-meet/opportunity-seen',
+  cbtSeen: '@edu-meet/cbt-seen',
 };
 const CBT_CA_MAX_SCORE = 40;
 const CBT_EXAM_MAX_SCORE = 60;
@@ -35,27 +38,44 @@ const COMMON_SUBJECTS = [
   'General Mathematics',
   'Nigerian Languages (Yoruba, Igbo, Hausa)',
   'Basic Science',
+  'Basic Technology',
   'Basic Science and Technology',
+  'Social Studies',
+  'Civic Education',
+  'Computer Studies / ICT',
   'Intermediate Science',
   'Physical and Health Education (PHE)',
+  'Physical Education',
+  'Health Education',
+  'Security Education',
   'Christian Religious Studies (CRS)',
   'Islamic Studies',
+  'Islamic Religious Studies (IRS)',
   'Nigerian History',
+  'History',
   'Social and Citizenship Studies',
   'Citizenship and Heritage Studies',
   'Cultural and Creative Arts (CCA)',
   'Music',
   'French',
+  'French Language',
   'Arabic Language',
+  'Arabic',
+  'Yoruba Language',
+  'Igbo Language',
+  'Hausa Language',
   'Basic Digital Literacy',
   'Digital Technologies',
   'Coding',
   'Business Studies',
+  'Trade Subject / Vocational Studies',
   'Pre-vocational Studies',
   'Biology',
   'Chemistry',
   'Physics',
   'Agriculture',
+  'Agricultural Science',
+  'Computer Studies',
   'Further Mathematics',
   'Foods and Nutrition',
   'Geography',
@@ -63,8 +83,10 @@ const COMMON_SUBJECTS = [
   'Government',
   'Visual Arts',
   'Literature in English',
+  'Home Management',
   'Catering Craft',
   'Accounting',
+  'Financial Accounting',
   'Commerce',
   'Marketing',
   'Economics',
@@ -354,6 +376,10 @@ function App() {
   const [opportunities, setOpportunities] = useState([]);
   const [opportunitiesLoading, setOpportunitiesLoading] = useState(false);
   const [opportunitiesError, setOpportunitiesError] = useState('');
+  const [opportunitySeenIds, setOpportunitySeenIds] = useState([]);
+  const [opportunitySeenUid, setOpportunitySeenUid] = useState('');
+  const [cbtSeenIds, setCbtSeenIds] = useState([]);
+  const [cbtSeenUid, setCbtSeenUid] = useState('');
   const [pendingResultCount, setPendingResultCount] = useState(0);
   const [paidAccessGrants, setPaidAccessGrants] = useState([]);
   const [accessStatusLoading, setAccessStatusLoading] = useState(false);
@@ -498,6 +524,34 @@ function App() {
       window.removeEventListener('focus', refreshOpportunities);
     };
   }, [user?.uid, user?.role, onlineState]);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setOpportunitySeenIds([]);
+      setOpportunitySeenUid('');
+      setCbtSeenIds([]);
+      setCbtSeenUid('');
+      return;
+    }
+    const opportunitySeen = readJson(`${KEYS.opportunitySeen}/${user.uid}`, []);
+    const cbtSeen = readJson(`${KEYS.cbtSeen}/${user.uid}`, []);
+    setOpportunitySeenIds(Array.isArray(opportunitySeen) ? opportunitySeen : []);
+    setOpportunitySeenUid(user.uid);
+    setCbtSeenIds(Array.isArray(cbtSeen) ? cbtSeen : []);
+    setCbtSeenUid(user.uid);
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (activePage !== 'opportunity-hub' || opportunitiesLoading || opportunitySeenUid !== user?.uid) return;
+    if (!opportunities.some((item) => !opportunitySeenIds.includes(item.id))) return;
+    const seen = [...new Set(opportunities.map((item) => item.id))];
+    try {
+      writeJson(`${KEYS.opportunitySeen}/${user.uid}`, seen);
+      setOpportunitySeenIds(seen);
+    } catch (error) {
+      setNotice(`Could not save Opportunity Hub read status. ${error instanceof Error ? error.message : 'Local storage is unavailable.'}`);
+    }
+  }, [activePage, opportunities, opportunitiesLoading, opportunitySeenIds, opportunitySeenUid, user?.uid]);
 
   useEffect(() => {
     if (!user || user.role !== 'admin') {
@@ -896,6 +950,12 @@ function App() {
     setOpportunitiesError('');
     return published;
   };
+  const handleDeleteOpportunity = async (opportunityId) => {
+    if (user?.role !== 'super-admin') throw new Error('Only platform administrators can delete opportunities.');
+    const result = await deletePlatformOpportunity(opportunityId);
+    setOpportunities((current) => current.filter((item) => item.id !== result.id));
+    return result;
+  };
 
   const handleAuth = async (event) => {
     event.preventDefault();
@@ -1057,12 +1117,21 @@ function App() {
       return NAVIGATION.filter((item) => ['home', 'opportunity-hub', 'calendar', 'people', 'attendance', 'schedule', 'scheme', 'results', 'cbt', 'updates', 'settings'].includes(item.id)
         && (item.id !== 'results' || teacherType === 'class'));
     }
-    if (user.role === 'student') return NAVIGATION.filter((item) => ['home', 'opportunity-hub', 'ai-companion', 'calendar', 'schedule', 'scheme', 'results', 'attendance', 'cbt', 'updates', 'settings'].includes(item.id));
+    if (user.role === 'student') return NAVIGATION.filter((item) => ['home', 'opportunity-hub', 'calendar', 'schedule', 'scheme', 'results', 'attendance', 'cbt', 'updates', 'settings'].includes(item.id));
     return NAVIGATION.filter((item) => ['home', 'opportunity-hub', 'calendar', 'results', 'updates', 'attendance', 'settings'].includes(item.id));
   }, [user]);
 
   const navigate = (page) => {
     if (page === 'scheme' && user?.role === 'parent') page = 'home';
+    if (page === 'cbt' && user?.uid && cbtSeenUid === user.uid) {
+      const seen = getCbtActivityIds(user, workspace);
+      try {
+        writeJson(`${KEYS.cbtSeen}/${user.uid}`, seen);
+        setCbtSeenIds(seen);
+      } catch (error) {
+        setNotice(`Could not save CBT read status. ${error instanceof Error ? error.message : 'Local storage is unavailable.'}`);
+      }
+    }
     setActivePage(page);
     setMobileNavOpen(false);
     setQuery('');
@@ -1691,8 +1760,12 @@ function App() {
   ], user, workspace)
     .filter((item) => !notificationStates[item.id]?.deletedAt);
   const unreadNotificationCount = visibleNotifications.filter((item) => !notificationStates[item.id]?.readAt).length;
-  const pendingCbtApprovalCount = user.role === 'admin'
-    ? workspace.cbtExams.filter((exam) => exam.approvalStatus === 'pending').length
+  const cbtActivityIds = getCbtActivityIds(user, workspace);
+  const unreadCbtActivityCount = cbtSeenUid === user.uid
+    ? cbtActivityIds.filter((id) => !cbtSeenIds.includes(id)).length
+    : 0;
+  const unreadOpportunityCount = opportunitySeenUid === user.uid
+    ? opportunities.filter((item) => !opportunitySeenIds.includes(item.id)).length
     : 0;
   const visibleWorkspace = { ...workspace, announcements: visibleAnnouncements, events: visibleEvents };
   const idCardPrice = Number(workspace.profile.idCardPrice || 0);
@@ -1748,7 +1821,7 @@ function App() {
         <div className="school-switcher"><span className="school-avatar">{workspace.profile.logoDataUri ? <img src={workspace.profile.logoDataUri} alt={`${schoolName} logo`} /> : <School size={17} />}</span><span className="switcher-text"><strong>{schoolName}</strong><small>{readableRole(user.role)} workspace</small></span><ChevronDown size={16} /></div>
         <nav className="main-nav" aria-label="Main navigation">
           <span className="nav-caption">WORKSPACE</span>
-          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && unreadNotificationCount > 0 && <span className="nav-count">{unreadNotificationCount}</span>}{id === 'results' && user.role === 'admin' && pendingResultCount > 0 && <span className="nav-count">{pendingResultCount > 99 ? '99+' : pendingResultCount}</span>}{id === 'cbt' && pendingCbtApprovalCount > 0 && <span className="nav-count" aria-label={`${pendingCbtApprovalCount} CBT exams awaiting approval`}>{pendingCbtApprovalCount > 99 ? '99+' : pendingCbtApprovalCount}</span>}{id === 'opportunity-hub' && opportunities.length > 0 && <span className="nav-count" aria-label={`${opportunities.length} available opportunities`}>{opportunities.length > 99 ? '99+' : opportunities.length}</span>}</button>)}
+          {visibleNav.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${activePage === id ? 'nav-active' : ''}`} onClick={() => navigate(id)}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{id === 'updates' && unreadNotificationCount > 0 && <span className="nav-count">{unreadNotificationCount}</span>}{id === 'results' && user.role === 'admin' && pendingResultCount > 0 && <span className="nav-count">{pendingResultCount > 99 ? '99+' : pendingResultCount}</span>}{id === 'cbt' && unreadCbtActivityCount > 0 && <span className="nav-count" aria-label={`${unreadCbtActivityCount} unread CBT updates`}>{unreadCbtActivityCount > 99 ? '99+' : unreadCbtActivityCount}</span>}{id === 'opportunity-hub' && unreadOpportunityCount > 0 && <span className="nav-count" aria-label={`${unreadOpportunityCount} new opportunities`}>{unreadOpportunityCount > 99 ? '99+' : unreadOpportunityCount}</span>}</button>)}
         </nav>
         <div className="sidebar-bottom"><button className="user-card" onClick={signOut}><span className="user-avatar">{user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : user.name?.slice(0, 1) || 'E'}</span><span className="user-label"><strong>{user.name}</strong><small>{readableRole(user.role)}</small></span><LogOut size={17} /></button></div>
       </aside>
@@ -1758,11 +1831,11 @@ function App() {
         <div className="page-scroll"><div className="page-content">
           {!onlineState && <div className="offline-status-banner" role="status"><span><i /> Offline mode</span><small>Cached school records remain available. Pending changes will sync automatically.</small></div>}
           {notice && <div className="notice-banner"><Check size={16} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss"><X size={15} /></button></div>}
-          {activePage === 'opportunity-hub' && <OpportunityHubPage user={user} opportunities={opportunities} loading={opportunitiesLoading} error={opportunitiesError} onPublish={handlePublishOpportunity} />}
+          {activePage === 'opportunity-hub' && <OpportunityHubPage user={user} opportunities={opportunities} loading={opportunitiesLoading} error={opportunitiesError} onPublish={handlePublishOpportunity} onDelete={handleDeleteOpportunity} />}
           {activePage === 'home' && (user.role === 'super-admin'
             ? <SuperAdminDashboard onNavigate={navigate} />
             : <HomePage user={user} workspace={visibleWorkspace} onNavigate={navigate} onAdd={(kind) => setModal(kind)} onStudentIdCard={openStudentIdCard} onParentIdCard={openParentIdCard} onViewPaymentReceipt={setSelectedPaymentReceipt} idCardAccessGranted={idCardAccessGranted} idCardPrice={idCardPrice} idCardGrants={paidAccessGrants} accessBusy={accessPaymentBusy === 'id_card'} />)}
-          {activePage === 'ai-companion' && user.role === 'student' && <AICompanionPage user={user} workspace={workspace} />}
+          {activePage === 'ai-companion' && <Panel title="My AI Companion" className="table-panel"><EmptyState title="Temporarily unavailable" text="The AI Companion is locked for now. It will be available again when the school reopens access." /></Panel>}
           {activePage === 'calendar' && <CalendarPage user={user} events={visibleEvents} onAdd={() => setModal('event')} />}
           {activePage === 'people' && <PeoplePage workspace={workspace} query={query} setQuery={setQuery} user={user} onAdd={(kind) => setModal(kind)} onBulkAdd={bulkAddStudents} onViewStudentIdCard={openAdminStudentIdCard} onUpdate={async (member) => {
             await updateSchoolMember(member);
@@ -2149,9 +2222,10 @@ function PlatformSchoolDetailsModal({ school, onClose }) {
   </div>;
 }
 
-function OpportunityHubPage({ user, opportunities, loading, error, onPublish }) {
+function OpportunityHubPage({ user, opportunities, loading, error, onPublish, onDelete }) {
   const [audienceRoles, setAudienceRoles] = useState(['school_admin', 'staff', 'parent', 'student']);
   const [publishing, setPublishing] = useState(false);
+  const [deletingId, setDeletingId] = useState('');
   const [formError, setFormError] = useState('');
   const [formNotice, setFormNotice] = useState('');
   const canPublish = user.role === 'super-admin';
@@ -2195,6 +2269,21 @@ function OpportunityHubPage({ user, opportunities, loading, error, onPublish }) 
       setFormError(publishError instanceof Error ? publishError.message : 'Could not publish the opportunity.');
     } finally {
       setPublishing(false);
+    }
+  };
+
+  const deleteOpportunity = async (opportunity) => {
+    if (!window.confirm(`Delete "${opportunity.title}" from the Opportunity Hub? This cannot be undone.`)) return;
+    setFormError('');
+    setFormNotice('');
+    setDeletingId(opportunity.id);
+    try {
+      const result = await onDelete(opportunity.id);
+      setFormNotice(result.flyerCleanupError || `"${opportunity.title}" was deleted.`);
+    } catch (deleteError) {
+      setFormError(deleteError instanceof Error ? deleteError.message : 'Could not delete the opportunity.');
+    } finally {
+      setDeletingId('');
     }
   };
 
@@ -2244,6 +2333,7 @@ function OpportunityHubPage({ user, opportunities, loading, error, onPublish }) 
             <p>{opportunity.description}</p>
             {canPublish && <div className="opportunity-audience-tags">{(opportunity.audienceRoles || []).map((role) => <span key={role}>{audienceLabel(role)}</span>)}</div>}
             <a className="button-primary opportunity-apply-link" href={opportunity.applyUrl} target="_blank" rel="noopener noreferrer">Apply now<ArrowRight size={15} /></a>
+            {canPublish && <button className="button-secondary" type="button" disabled={deletingId === opportunity.id} onClick={() => deleteOpportunity(opportunity)}><Trash2 size={14} />{deletingId === opportunity.id ? 'Deleting…' : 'Delete opportunity'}</button>}
           </div>
         </article>)}
       </div> : <EmptyState title="No opportunities yet" text={canPublish ? 'Publish an opportunity with a flyer and application link to share it with selected school roles.' : 'Published opportunities for your role will appear here.'} />}
@@ -2461,7 +2551,7 @@ function StudentOverview({ user, workspace, onNavigate, onStudentIdCard, idCardA
   const periods = workspace.classTimetable.filter((item) => item.classId === studentClass?.id).sort((a, b) => a.startTime.localeCompare(b.startTime));
   const assessments = workspace.scheduledAssessments.filter((item) => item.classId === studentClass?.id && item.date >= todayKey()).sort((a, b) => a.date.localeCompare(b.date));
   return <><div className="student-welcome"><div><span className="eyebrow">STUDENT WORKSPACE</span><h2>Hello, {user.name}</h2><p>{student.className || 'Class not assigned'}</p></div><span className="welcome-mark"><GraduationCap size={26} /></span></div>
-    <Panel title="My AI Companion" className="student-ai-card"><p>Get step-by-step help with your subjects and practice what you're learning.</p><button className="button-primary" type="button" onClick={() => onNavigate('ai-companion')}><Sparkles size={15} />Start learning</button><small>AI-generated explanations are learning support; your teachers remain your guides.</small></Panel>
+    <Panel title="My AI Companion" className="student-ai-card"><p>This feature is temporarily locked.</p><button className="button-secondary" type="button" disabled><Shield size={15} />Temporarily unavailable</button></Panel>
     <Panel title="Student ID card" className="student-access-panel"><p>{idCardAccessGranted ? 'Your parent has paid. You can view and print your card.' : 'Payment is required to view or print your ID card.'}</p><button className="button-primary" type="button" disabled={accessBusy || !idCardAccessGranted} onClick={onStudentIdCard}>{idCardAccessGranted ? 'View and print ID card' : 'Parent payment required'}</button></Panel>
     <div className="student-grid"><Panel title="Class timetable" link="Open timetable" onClick={() => onNavigate('schedule')} className="student-panel"><SimplePeriods periods={periods.slice(0, 5)} empty="No timetable periods are scheduled for your class yet." /></Panel><Panel title="Upcoming tests & examinations" link="View schedule" onClick={() => onNavigate('schedule')} className="student-panel"><div className="announcement-list">{assessments.length ? assessments.slice(0, 4).map((item) => <div className="list-row" key={item.id}><span className="list-icon blue"><CalendarDays size={16} /></span><span className="list-main"><strong>{item.kind}: {item.title}</strong><small>{item.subject}  ·  {formattedDate(item.date)}</small></span><span className="status-tag status-info">Upcoming</span></div>) : <p className="quiet-empty">No upcoming tests or examinations are scheduled.</p>}</div></Panel></div><Panel title="School updates" link="All updates" onClick={() => onNavigate('updates')}><div className="announcement-list">{workspace.announcements.length ? workspace.announcements.slice(0, 3).map((item) => <AnnouncementRow key={item.id} item={item} workspace={workspace} />) : <p className="quiet-empty">School announcements will appear here.</p>}</div></Panel></>;
 }
